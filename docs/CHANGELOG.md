@@ -1,5 +1,12 @@
 # Changelog
 
+## [Phase 2 - Stage 2] - 2026-11-29
+### Added
+- **Demo Fixture v2 (`P-33`):** Added 135 s showcase song (`DemoFixtureV2.cs`) with authored audio/build/drop curve (Drop 1 @ 45.0 s, Drop 2 @ 101.0 s), >=14-word dense line, 1-word lines, >=3 hook repeats, parenthetical backing vocals, sustained words >=1.2 s, place names, emoji nouns, literal emoji, non-Latin script, and 3 album-cover palette fixtures (`sunset`, `teal`, `mono`) via `--demo-v2` and `--palette`.
+- **HLSL SDF Perimeter Light (`P-04`, `P-21`, `P-36`):** Implemented `PerimeterLightShader.cs` (D3D11 HLSL pixel shader with `sdRoundBox`, smooth angular/arc-length parameterization, 1–6 lobes, 3–60 s/rev default 12 s, CW/CCW, 6 modes, 7 presets, 4 additive glow layers + corner flares + fbm shimmer, AcesLite tone-map + IGN dither, D2D fallback) and `PerimeterArcMath.cs`.
+- **Build & Drop Detector (`P-09`, `P-26`):** Upgraded `LoopbackSignalProcessor` with multi-band IIR splitting, short/long energy ratio `R`, build detection, sub-bass flux drop detection (30 ms attack, 450 ms release, 1.5 s cooldown, 0–200% DropEmphasis), and `InferNoAudioFallback`; added `FlashLimiter.cs` and extended `SceneFrameState`.
+- **Tests:** Added `DropDetectorTests` and `PerimeterLightMathAndShaderTests` (`137/137` passing).
+
 ## [Phase 2 - Stage 1] - 2026-11-29
 ### Fixed
 - **Fullscreen stability (`P-07`, `P-22`):** Enabled `ID3D11Multithread.SetMultithreadProtected(true)` in `GpuRenderDevice`, aligned DirectComposition swapchain `AlphaMode.Premultiplied`, added `WM_ERASEBKGND`/`WM_PAINT`/`WM_SETCURSOR` handling and 2.5 s HUD auto-hide in `DirectCompositionOutputSurface`, and decoupled `MultiMonitorStageHost` surface disposal from the render lock (`_renderGate`).

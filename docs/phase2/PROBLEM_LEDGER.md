@@ -8,12 +8,12 @@
 | P-01 | Overall visuals/aesthetics were not good; nothing feels cinematic or premium | reproduced | `docs/phase2/qa/*/contact-before.png`, `docs/phase2/AUDIT.md` | Rubric gate (avg ≥ 9.0, min ≥ 8.5) |
 | P-02 | No variation in font sizes (no typographic hierarchy or drama) | reproduced | `docs/phase2/qa/ship/contact-before.png`, `fisheye/contact-before.png`, `visual/contact-before.png` | Type tiers automated test (§3.5) |
 | P-03 | Colors were bad (flat, garish or muddy; poor harmony and contrast) | reproduced | `docs/phase2/qa/*/contact-before.png` | Palette-matrix & OKLCH band tests (§3.5) |
-| P-04 | The perimeter light does not travel around the screen | reproduced | `PerimeterLightRenderer.cs`, Stage 0 clips | Perimeter light phase/arc-length tests (Stage 2D) |
+| P-04 | The perimeter light does not travel around the screen | verified | `docs/phase2/qa/perimeter-light/contact-light.png`, `light-45s.mp4` | `PerimeterLightMathAndShaderTests` (Stage 2D) |
 | P-05 | Codestyle repeats the same snippet over and over | reproduced | `docs/phase2/qa/codestyle/contact-before.png` | Template rotation test ≥ 8 templates (§3.5) |
 | P-06 | "Way too many problems" (umbrella for P-07..P-43) | open | See P-07..P-43 | Full Definition of Done (§8) |
 | P-07 | Fullscreen hangs/greys out/crashes; needs one-click Fullscreen (F11 + top-bar button) | verified | `ID3D11Multithread`, `AlphaMode.Premultiplied`, lock-free `_renderGate`, `WM_PAINT`/`WM_ERASEBKGND`, top-bar `Fullscreen` + F11/Esc | `Stage1C_FullscreenEnterAndExit_WithActiveRenderLoop_CompletesWithin250Ms` |
 | P-08 | RAM too high (~215–230 MB); closing Studio to tray must unload WPF/previews | verified | `docs/phase2/perf/stage1-memory.md` (WS 255.2 MB → 56.3 MB closed to tray, 39.9–45.0 MB tray+overlay) | `StudioHostBridge.CloseStudioToTray` + live measurement |
-| P-09 | No drop awareness; light & scenes must react to bass/transient drops (0–200%) | open | `DemoFixture.EvaluateDemoAudioMetrics` lacks drop/build | `LoopbackSignalProcessor` synthetic build→drop tests (Stage 2D) |
+| P-09 | No drop awareness; light & scenes must react to bass/transient drops (0–200%) | verified | `WasapiLoopbackAnalyzer.cs`, `DemoFixtureV2.cs`, `t=45.2s` drop surge in `contact-light.png` | `DropDetectorTests` (Stage 2D) |
 | P-10 | Constellation: hard circle ring & opaque pink disc; lacks fairy aura, trails, bold hero type | reproduced | `docs/phase2/qa/constellation/contact-before.png` vs `references/image(20261127-033236).png` | Constellation QA + shape/tier tests (Stage 3B) |
 | P-11 | Emojis not real color; needs Fluent 3D / Color emoji / Cute vector + 150+ lexicon | reproduced | `docs/phase2/qa/visual/contact-before.png`, `IconDictionary.cs` | ≥ 200 lexicon tests + Visual QA (Stage 3B) |
 | P-12 | Fisheye lacks dramatic variable sizing and steep perspective compression | reproduced | `docs/phase2/qa/fisheye/contact-before.png` | Hero:body ≥ 6:1 & Fisheye QA (Stage 3C) |
@@ -25,22 +25,22 @@
 | P-18 | New "Mixed" adaptive style | open | Not yet implemented | Mixed transition/dwell/coverage tests (Stage 4C) |
 | P-19 | Studio redesign to Lumn/Verci atmospheric polish | open | Baseline Studio uses Phase 1 theme | Component Gallery + 1366×768 / 1080p@150% QA (Stage 5A) |
 | P-20 | GitHub push to `https://github.com/gyandevj/afterlight.git`, clean history, verified release | in_progress | `main` pushed; `phase2` branched | Release `v0.2.0` + CI green (Stage 6) |
-| P-21 | Rotation units wrong (rev/min vs seconds per revolution, arc-length param) | reproduced | `PerimeterLightOptions` | Arc-length & wrapDist tests (Stage 2D) |
+| P-21 | Rotation units wrong (rev/min vs seconds per revolution, arc-length param) | verified | `PerimeterLightOptions.SecondsPerRevolution` (3–60 s, default 12 s) + `PerimeterArcMath` | `PerimeterArcMath_ComputeLobeCenter_IsContinuousAcrossPerimeterWrap` |
 | P-22 | Fullscreen root cause unverified | verified | Confirmed & fixed: missing `ID3D11Multithread`, `AlphaMode.Ignore` on DComp swapchain, `_gate` lock held during `Present()`, unhandled `WM_PAINT`/`WM_ERASEBKGND` | `Stage1C_FullscreenEnterAndExit_WithActiveRenderLoop_CompletesWithin250Ms` |
 | P-23 | No objective test for monotony | reproduced | `AllThirteenScenesEdgeCaseTests.cs` | Anti-monotony suite (§3.5) |
 | P-24 | No visual QA process | fixed | `PHASE2_PROMPT.md` §3 + `docs/phase2/qa/` | Visual QA Loop per style |
 | P-25 | Per-frame allocations / GC stutter risk | open | Baseline allocations recorded in `AUDIT.md` | `GC.GetAllocatedBytesForCurrentThread()` ~0 B/frame test (§3.5) |
-| P-26 | Drop detection needs build awareness and no-audio fallback | open | No build/drop detector exists yet | `LoopbackSignalProcessor` unit tests (Stage 2D) |
+| P-26 | Drop detection needs build awareness and no-audio fallback | verified | `LoopbackSignalProcessor` + `InferNoAudioFallback` + `DemoFixtureV2` | `DropDetectorTests` |
 | P-27 | Glows clip/band without additive linear-light tone-map + dither | reproduced | `docs/phase2/qa/constellation/contact-before.png` | Post-chain AcesLite + dither test (Stage 3A) |
 | P-28 | Font pack too narrow | reproduced | `TextLayoutCache.DefaultFontFamily` | Bundled OFL font pack + `THIRD_PARTY_NOTICES.md` (Stage 3A) |
 | P-29 | Emoji look differs across Windows versions | open | Uses monochrome D2D paths only | Bundled Fluent 3D PNG atlas + tests (Stage 3B) |
 | P-30 | Roster migration (13 styles, removing Map/Notifications → NativeDesign) | open | Phase 1 has 13 with Map/Notifications | Settings/Looks migration tests (Stage 4B) |
 | P-31 | Tests/docs must reflect 13-style roster; README screenshots regenerated | open | Phase 1 README/tests | `Afterlight.Scenes.Tests` + `Integration.Tests` (Stage 5B) |
 | P-32 | No cinematic grade (`LookProfile` bloom/halation/grain/split-tone/vignette) | reproduced | Phase 1 renders lack post chain | PostChain + LookProfile tests (Stage 3A) |
-| P-33 | Demo fixture too thin (20 s) to showcase styles | reproduced | `DemoFixture.cs` | Demo Fixture v2 (135 s) (Stage 2A) |
+| P-33 | Demo fixture too thin (20 s) to showcase styles | verified | `DemoFixtureV2.cs` (135 s, Drop 1 @ 45 s, Drop 2 @ 101 s, 3 palette fixtures) | `DemoFixtureV2_HasRequiredStructureAndCanonicalDrops` |
 | P-34 | No quality governor / LOD | open | Not yet implemented | QualityGovernor hysteresis tests (Stage 3A) |
 | P-35 | Text rendering quality (grayscale AA, ±8% scale reuse, OpenType, var-font weight) | open | `TextLayoutCache.cs` | Typography engine tests (Stage 3A) |
-| P-36 | Perimeter light quality (CPU/D2D stroke vs HLSL SDF shader pass) | reproduced | `PerimeterLightRenderer.cs` | SDF shader + D2D fallback tests (Stage 2B/2D) |
+| P-36 | Perimeter light quality (CPU/D2D stroke vs HLSL SDF shader pass) | verified | `PerimeterLightShader.cs` (D3D11 HLSL SDF + AcesLite + IGN dither) + `contact-light.png` | `PerimeterLightRenderer_RendersOrbitAndDropFrames_WithoutThrowing` |
 | P-37 | Photosensitivity safety (`FlashLimiter` + Reduce flashing toggle) | open | Not yet implemented | Flash luminance analyzer ≤ 3/s test (§3.5) |
 | P-38 | Studio performance (live previews & WPF effects RAM/CPU) | open | Baseline Studio RAM in `stage0-memory.md` | Round-robin 12 fps preview budget (Stage 5A) |
 | P-39 | Fullscreen HUD missing or intrusive | open | Not yet implemented | Direct2D auto-hide HUD (Stage 1A/5A) |

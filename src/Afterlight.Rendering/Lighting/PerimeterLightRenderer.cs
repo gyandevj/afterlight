@@ -1,6 +1,7 @@
 using System.Numerics;
 using System.Runtime.CompilerServices;
 using Afterlight.Core;
+using Afterlight.Rendering.Platform;
 using Vortice.Direct2D1;
 using Vortice.DXGI;
 using Vortice.Mathematics;
@@ -25,6 +26,27 @@ public enum PerimeterGradientMode
     OneColor
 }
 
+public enum PerimeterLightMode
+{
+    Orbit,
+    Pulse,
+    Chase,
+    Breathe,
+    Static,
+    Cinematic
+}
+
+public enum PerimeterLightPreset
+{
+    Album,
+    Aurora,
+    NeonRim,
+    Sunset,
+    Ice,
+    Ember,
+    Prism
+}
+
 public readonly record struct PerimeterLightOptions(
     PerimeterAnimationMode AnimationMode = PerimeterAnimationMode.Default,
     PerimeterGradientMode GradientMode = PerimeterGradientMode.TwoColor,
@@ -32,7 +54,16 @@ public readonly record struct PerimeterLightOptions(
     float Thickness = 1.0f,
     float Glow = 1.0f,
     bool NotchCompatibility = false,
-    float NotchWidthFraction = 0.16f)
+    float NotchWidthFraction = 0.16f,
+    bool EnableRotation = true,
+    float SecondsPerRevolution = 12.0f,
+    int Direction = 1,
+    int Lobes = 4,
+    float Intensity = 1.0f,
+    PerimeterLightMode Mode = PerimeterLightMode.Orbit,
+    PerimeterLightPreset Preset = PerimeterLightPreset.Album,
+    float DropEmphasis = 1.0f,
+    float BuildResponse = 1.0f)
 {
     public static PerimeterLightOptions Standard => new(
         PerimeterAnimationMode.Default,
@@ -41,7 +72,16 @@ public readonly record struct PerimeterLightOptions(
         1.0f,
         1.0f,
         false,
-        0.16f);
+        0.16f,
+        EnableRotation: true,
+        SecondsPerRevolution: 12.0f,
+        Direction: 1,
+        Lobes: 4,
+        Intensity: 1.0f,
+        Mode: PerimeterLightMode.Orbit,
+        Preset: PerimeterLightPreset.Album,
+        DropEmphasis: 1.0f,
+        BuildResponse: 1.0f);
 }
 
 /// <summary>
@@ -55,6 +95,7 @@ public sealed class PerimeterLightRenderer : IDisposable
 {
     private const float BaseStripDepthAt1080p = 36f;
 
+    private readonly PerimeterLightShader _shader = new();
     private ID2D1Bitmap? _topBitmap;
     private ID2D1Bitmap? _bottomBitmap;
     private ID2D1Bitmap? _leftBitmap;
@@ -226,6 +267,110 @@ public sealed class PerimeterLightRenderer : IDisposable
         context.AntialiasMode = prevAa;
     }
 
+    public void Render(
+        GpuRenderDevice gpu,
+        ID2D1DeviceContext context,
+        in SceneFrameState state,
+        in PerimeterLightOptions options)
+    {
+        if (!state.Palette.EnableEdgeLight || state.Palette.OledBlackout || options.Glow <= 0.01f || options.Intensity <= 0.01f)
+        {
+            return;
+        }
+
+        float dpiScale = state.DpiScale > 0.05f ? state.DpiScale : 1f;
+        int widthPx = Math.Max(4, (int)MathF.Round(state.WidthDip * dpiScale));
+        int heightPx = Math.Max(4, (int)MathF.Round(state.HeightDip * dpiScale));
+        float cornerRadiusPx = Math.Clamp(MathF.Min(widthPx, heightPx) * 0.022f, 8f, 36f);
+
+        PerimeterLightMode effectiveMode = options.Mode;
+        if (options.AnimationMode == PerimeterAnimationMode.Idle && effectiveMode == PerimeterLightMode.Orbit)
+        {
+            effectiveMode = PerimeterLightMode.Breathe;
+        }
+
+        int modeIndex = effectiveMode switch
+        {
+            PerimeterLightMode.Orbit => 0,
+            PerimeterLightMode.Pulse => 1,
+            PerimeterLightMode.Chase => 2,
+            PerimeterLightMode.Breathe => 3,
+            PerimeterLightMode.Static => 4,
+            PerimeterLightMode.Cinematic => 5,
+            _ => 0
+        };
+
+        (Vector4 c0, Vector4 c1, Vector4 c2) = ResolvePresetColors(options.Preset, state.Palette);
+
+        float dropIntensity = Math.Clamp(state.DropIntensity * Math.Clamp(options.DropEmphasis, 0f, 2f), 0f, 1.5f);
+        float buildAmount = Math.Clamp(state.BuildAmount * Math.Clamp(options.BuildResponse, 0f, 2f), 0f, 1f);
+        bool enableRotation = options.EnableRotation && !state.ReducedMotion && effectiveMode is not (PerimeterLightMode.Static or PerimeterLightMode.Breathe);
+
+        if (_shader.TryRenderToBitmap(
+                gpu,
+                widthPx,
+                heightPx,
+                dpiScale,
+                state.TimeSeconds,
+                cornerRadiusPx,
+                options.Lobes,
+                options.SecondsPerRevolution,
+                options.Direction,
+                enableRotation,
+                modeIndex,
+                options.Thickness,
+                options.Glow,
+                options.Intensity,
+                state.Bass,
+                state.Mid,
+                state.High,
+                state.Beat,
+                buildAmount,
+                dropIntensity,
+                c0,
+                c1,
+                c2,
+                out ID2D1Bitmap1? shaderBmp) && shaderBmp is not null)
+        {
+            Matrix3x2 prevTransform = context.Transform;
+            context.Transform = Matrix3x2.Identity;
+            context.DrawImage(
+                shaderBmp,
+                new Vector2(0f, 0f),
+                new Rect(0f, 0f, state.WidthDip, state.HeightDip),
+                InterpolationMode.Linear,
+                CompositeMode.Plus);
+            context.Transform = prevTransform;
+            return;
+        }
+
+        // Fallback to D2D strip renderer if HLSL shader is unavailable
+        Render(context, in state, in options);
+    }
+
+    private static (Vector4 C0, Vector4 C1, Vector4 C2) ResolvePresetColors(PerimeterLightPreset preset, PalettePreset palette)
+    {
+        static Vector4 FromHex(string hex)
+        {
+            RgbaColor c = RgbaColor.FromHex(hex);
+            return new Vector4(c.R, c.G, c.B, 1f);
+        }
+
+        return preset switch
+        {
+            PerimeterLightPreset.Aurora => (FromHex("#5FFFD0"), FromHex("#8A6BFF"), FromHex("#FF8FD0")),
+            PerimeterLightPreset.NeonRim => (FromHex("#FF4FD8"), FromHex("#4F7BFF"), FromHex("#FF4FD8")),
+            PerimeterLightPreset.Sunset => (FromHex("#FFB36B"), FromHex("#FF6B8E"), FromHex("#7B5BFF")),
+            PerimeterLightPreset.Ice => (FromHex("#8EE8FF"), FromHex("#DDF3FF"), FromHex("#5B6BFF")),
+            PerimeterLightPreset.Ember => (FromHex("#FF3B2E"), FromHex("#FF8A2E"), FromHex("#FFD27A")),
+            PerimeterLightPreset.Prism => (FromHex("#FF7EB3"), FromHex("#6BE8FF"), FromHex("#B8FF78")),
+            _ => (
+                new Vector4(palette.EdgePrimary.R, palette.EdgePrimary.G, palette.EdgePrimary.B, 1f),
+                new Vector4(palette.EdgeSecondary.R, palette.EdgeSecondary.G, palette.EdgeSecondary.B, 1f),
+                new Vector4(palette.Highlight.R, palette.Highlight.G, palette.Highlight.B, 1f))
+        };
+    }
+
     public void Dispose()
     {
         if (_disposed)
@@ -233,6 +378,7 @@ public sealed class PerimeterLightRenderer : IDisposable
             return;
         }
         _disposed = true;
+        _shader.Dispose();
         ReleaseBitmaps();
     }
 

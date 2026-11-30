@@ -91,18 +91,23 @@ public static class Mp4VideoExporter
 
             long frameDuration100Ns = 10_000_000L / safeFps;
             bool isDemo = string.Equals(document.TrackId, DemoFixture.DemoTrackId, StringComparison.Ordinal);
+            bool isDemoV2 = string.Equals(document.TrackId, DemoFixtureV2.TrackId, StringComparison.Ordinal);
 
             for (int frameIdx = 0; frameIdx < totalFrames; frameIdx++)
             {
                 double t = startSeconds + (double)frameIdx / safeFps;
-                if (isDemo && document.DurationSeconds > 0.0 && t >= document.DurationSeconds)
+                if ((isDemo || isDemoV2) && document.DurationSeconds > 0.0 && t >= document.DurationSeconds)
                 {
                     t %= document.DurationSeconds;
                 }
 
-                (float env, float trans) = isDemo
-                    ? DemoFixture.EvaluateDemoAudioMetrics(t)
-                    : (0f, 0f);
+                AudioFrameMetrics metrics = isDemoV2
+                    ? DemoFixtureV2.EvaluateAudioMetrics(t, lightOptions.DropEmphasis)
+                    : isDemo
+                        ? new AudioFrameMetrics(0f, 0f, 0f, 0f, 0f, 0f, 0f, false, SongSection.Verse, 0f,
+                            DemoFixture.EvaluateDemoAudioMetrics(t).Envelope,
+                            DemoFixture.EvaluateDemoAudioMetrics(t).Transient)
+                        : default;
 
                 SceneFrameState frameState = new(
                     Document: document,
@@ -116,8 +121,18 @@ public static class Mp4VideoExporter
                     Palette: palette,
                     ReducedMotion: reducedMotion,
                     DeterministicSeed: deterministicSeed,
-                    AudioEnvelope: env,
-                    AudioTransient: trans);
+                    AudioEnvelope: metrics.Envelope,
+                    AudioTransient: metrics.Transient,
+                    Bass: metrics.Bass,
+                    Mid: metrics.Mid,
+                    High: metrics.High,
+                    Rms: metrics.Rms,
+                    Beat: metrics.Beat,
+                    BuildAmount: metrics.BuildAmount,
+                    DropIntensity: metrics.DropIntensity,
+                    IsDropActive: metrics.IsDropActive,
+                    Section: metrics.Section,
+                    SectionProgress: metrics.SectionProgress);
 
                 compositor.RenderFrame(
                     target.TargetBitmap,

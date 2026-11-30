@@ -398,18 +398,23 @@ public static class Program
             styleHint = parsedHint;
         }
 
-        string? presetArg = GetOption(args, "--preset");
+        string? presetArg = GetOption(args, "--preset") ?? GetOption(args, "--palette");
+        bool demoV2 = HasFlag(args, "--demo-v2");
         PalettePreset palette = presetArg is not null
             ? PalettePreset.FromNameOrDefault(presetArg, styleHint)
             : (calibration ? PalettePreset.ConstellationCalibration : PalettePreset.FromNameOrDefault(null, styleHint));
 
         LyricDocument document = calibration
             ? DemoFixture.CreateCalibrationDocument()
-            : DemoFixture.CreateDemoDocument();
+            : (demoV2 ? DemoFixtureV2.CreateDocument() : DemoFixture.CreateDemoDocument());
 
-        (float env, float trans) = calibration
-            ? (0f, 0f)
-            : DemoFixture.EvaluateDemoAudioMetrics(timeSec);
+        AudioFrameMetrics metrics = calibration
+            ? default
+            : (demoV2
+                ? DemoFixtureV2.EvaluateAudioMetrics(timeSec)
+                : new AudioFrameMetrics(0f, 0f, 0f, 0f, 0f, 0f, 0f, false, SongSection.Verse, 0f,
+                    DemoFixture.EvaluateDemoAudioMetrics(timeSec).Envelope,
+                    DemoFixture.EvaluateDemoAudioMetrics(timeSec).Transient));
 
         PerimeterLightOptions lightOptions = ParseLightOptions(args);
         StageLayerMode layerMode = lightOnly
@@ -434,8 +439,18 @@ public static class Program
             Palette: palette,
             ReducedMotion: reducedMotion,
             DeterministicSeed: seed,
-            AudioEnvelope: env,
-            AudioTransient: trans);
+            AudioEnvelope: metrics.Envelope,
+            AudioTransient: metrics.Transient,
+            Bass: metrics.Bass,
+            Mid: metrics.Mid,
+            High: metrics.High,
+            Rms: metrics.Rms,
+            Beat: metrics.Beat,
+            BuildAmount: metrics.BuildAmount,
+            DropIntensity: metrics.DropIntensity,
+            IsDropActive: metrics.IsDropActive,
+            Section: metrics.Section,
+            SectionProgress: metrics.SectionProgress);
 
         compositor.RenderFrame(target.TargetBitmap, renderer, in state, layerMode, bgMode, in lightOptions);
         target.SavePng(output, preserveAlpha: transparent);
@@ -490,14 +505,15 @@ public static class Program
             styleHint = parsedHint;
         }
 
-        string? presetArg = GetOption(args, "--preset");
+        string? presetArg = GetOption(args, "--preset") ?? GetOption(args, "--palette");
+        bool demoV2 = HasFlag(args, "--demo-v2");
         PalettePreset palette = presetArg is not null
             ? PalettePreset.FromNameOrDefault(presetArg, styleHint)
             : (calibration ? PalettePreset.ConstellationCalibration : PalettePreset.FromNameOrDefault(null, styleHint));
 
         LyricDocument document = calibration
             ? DemoFixture.CreateCalibrationDocument()
-            : DemoFixture.CreateDemoDocument();
+            : (demoV2 ? DemoFixtureV2.CreateDocument() : DemoFixture.CreateDemoDocument());
 
         PerimeterLightOptions lightOptions = ParseLightOptions(args);
         StageLayerMode layerMode = lightOnly

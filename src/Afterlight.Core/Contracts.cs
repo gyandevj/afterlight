@@ -191,12 +191,48 @@ public sealed record PalettePreset(
         EnableEdgeLight: true,
         OledBlackout: false);
 
+    public static PalettePreset AlbumWarmSunset { get; } = new(
+        Name: "Sunset",
+        Background: RgbaColor.Black,
+        PrimaryText: RgbaColor.FromHex("#F9F4EC"),
+        Highlight: RgbaColor.FromHex("#FFB36B"),
+        SecondaryText: RgbaColor.FromHex("#C8A89A"),
+        EdgePrimary: RgbaColor.FromHex("#FF6B8E"),
+        EdgeSecondary: RgbaColor.FromHex("#7B5BFF"),
+        EnableEdgeLight: true,
+        OledBlackout: false);
+
+    public static PalettePreset AlbumCoolTeal { get; } = new(
+        Name: "Teal",
+        Background: RgbaColor.Black,
+        PrimaryText: RgbaColor.FromHex("#EFF6FA"),
+        Highlight: RgbaColor.FromHex("#5FFFD0"),
+        SecondaryText: RgbaColor.FromHex("#8AA8BA"),
+        EdgePrimary: RgbaColor.FromHex("#4FD1FF"),
+        EdgeSecondary: RgbaColor.FromHex("#6B7BFF"),
+        EnableEdgeLight: true,
+        OledBlackout: false);
+
+    public static PalettePreset AlbumNearMono { get; } = new(
+        Name: "Mono",
+        Background: RgbaColor.Black,
+        PrimaryText: RgbaColor.FromHex("#F5F5F7"),
+        Highlight: RgbaColor.FromHex("#D4D8E2"),
+        SecondaryText: RgbaColor.FromHex("#8A8E99"),
+        EdgePrimary: RgbaColor.FromHex("#C4CBD8"),
+        EdgeSecondary: RgbaColor.FromHex("#6C7382"),
+        EnableEdgeLight: true,
+        OledBlackout: false);
+
     public static IReadOnlyList<PalettePreset> BuiltInPresets { get; } =
     [
         MidnightEmber,
         VioletThread,
         Blackout,
-        ConstellationCalibration
+        ConstellationCalibration,
+        AlbumWarmSunset,
+        AlbumCoolTeal,
+        AlbumNearMono
     ];
 
     public static PalettePreset FromNameOrDefault(string? name, StyleId? styleHint = null)
@@ -229,6 +265,24 @@ public sealed record PalettePreset(
             {
                 return ConstellationCalibration;
             }
+
+            if (normalized.Equals("warm", StringComparison.OrdinalIgnoreCase) ||
+                normalized.Equals("sunset", StringComparison.OrdinalIgnoreCase))
+            {
+                return AlbumWarmSunset;
+            }
+
+            if (normalized.Equals("cool", StringComparison.OrdinalIgnoreCase) ||
+                normalized.Equals("teal", StringComparison.OrdinalIgnoreCase))
+            {
+                return AlbumCoolTeal;
+            }
+
+            if (normalized.Equals("mono", StringComparison.OrdinalIgnoreCase) ||
+                normalized.Equals("monochrome", StringComparison.OrdinalIgnoreCase))
+            {
+                return AlbumNearMono;
+            }
         }
 
         return styleHint switch
@@ -238,6 +292,30 @@ public sealed record PalettePreset(
         };
     }
 }
+
+public enum SongSection
+{
+    Intro,
+    Verse,
+    PreChorus,
+    Chorus,
+    Bridge,
+    Outro
+}
+
+public readonly record struct AudioFrameMetrics(
+    float Bass,
+    float Mid,
+    float High,
+    float Rms,
+    float Beat,
+    float BuildAmount,
+    float DropIntensity,
+    bool IsDropActive,
+    SongSection Section,
+    float SectionProgress,
+    float Envelope,
+    float Transient);
 
 public sealed record SceneFrameState(
     LyricDocument Document,
@@ -252,4 +330,14 @@ public sealed record SceneFrameState(
     bool ReducedMotion,
     uint DeterministicSeed,
     float AudioEnvelope = 0f,
-    float AudioTransient = 0f);
+    float AudioTransient = 0f,
+    float Bass = 0f,
+    float Mid = 0f,
+    float High = 0f,
+    float Rms = 0f,
+    float Beat = 0f,
+    float BuildAmount = 0f,
+    float DropIntensity = 0f,
+    bool IsDropActive = false,
+    SongSection Section = SongSection.Verse,
+    float SectionProgress = 0f);

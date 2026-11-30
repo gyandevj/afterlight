@@ -84,7 +84,7 @@ public sealed class StageCompositor : IDisposable
                 PerimeterLightOptions effectiveLight = lightOptions.Thickness <= 0f
                     ? PerimeterLightOptions.Standard
                     : lightOptions;
-                _perimeterLight.Render(context, in state, in effectiveLight);
+                _perimeterLight.Render(_gpu, context, in state, in effectiveLight);
             }
         }
         finally
