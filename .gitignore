@@ -20,3 +20,6 @@ tools/verify/__pycache__/
 *.pyc
 Thumbs.db
 .DS_Store
+
+# Stage QA video clips (kept locally / attached to Releases)
+docs/phase2/**/*.mp4
