@@ -29,19 +29,19 @@
 | P-22 | Fullscreen root cause unverified | verified | Confirmed & fixed: missing `ID3D11Multithread`, `AlphaMode.Ignore` on DComp swapchain, `_gate` lock held during `Present()`, unhandled `WM_PAINT`/`WM_ERASEBKGND` | `Stage1C_FullscreenEnterAndExit_WithActiveRenderLoop_CompletesWithin250Ms` |
 | P-23 | No objective test for monotony | reproduced | `AllThirteenScenesEdgeCaseTests.cs` | Anti-monotony suite (§3.5) |
 | P-24 | No visual QA process | fixed | `PHASE2_PROMPT.md` §3 + `docs/phase2/qa/` | Visual QA Loop per style |
-| P-25 | Per-frame allocations / GC stutter risk | open | Baseline allocations recorded in `AUDIT.md` | `GC.GetAllocatedBytesForCurrentThread()` ~0 B/frame test (§3.5) |
+| P-25 | Per-frame allocations / GC stutter risk | verified | `FoundationsEngineTests.BundledFontRegistry_And_PostChain_RenderDeterministically` (`allocPerFrame < 4096 B`) | `FoundationsEngineTests` (Stage 3A) |
 | P-26 | Drop detection needs build awareness and no-audio fallback | verified | `LoopbackSignalProcessor` + `InferNoAudioFallback` + `DemoFixtureV2` | `DropDetectorTests` |
-| P-27 | Glows clip/band without additive linear-light tone-map + dither | reproduced | `docs/phase2/qa/constellation/contact-before.png` | Post-chain AcesLite + dither test (Stage 3A) |
-| P-28 | Font pack too narrow | reproduced | `TextLayoutCache.DefaultFontFamily` | Bundled OFL font pack + `THIRD_PARTY_NOTICES.md` (Stage 3A) |
+| P-27 | Glows clip/band without additive linear-light tone-map + dither | verified | `PostChainRenderer.cs` (AcesLite + IGN dither) + `glow-tonemap-comparison.png` | `FoundationsEngineTests` |
+| P-28 | Font pack too narrow | verified | 15 bundled OFL font files in `Assets/Fonts/` + `BundledFontRegistry.cs` + `THIRD_PARTY_NOTICES.md` | `FoundationsEngineTests` |
 | P-29 | Emoji look differs across Windows versions | open | Uses monochrome D2D paths only | Bundled Fluent 3D PNG atlas + tests (Stage 3B) |
 | P-30 | Roster migration (13 styles, removing Map/Notifications → NativeDesign) | open | Phase 1 has 13 with Map/Notifications | Settings/Looks migration tests (Stage 4B) |
 | P-31 | Tests/docs must reflect 13-style roster; README screenshots regenerated | open | Phase 1 README/tests | `Afterlight.Scenes.Tests` + `Integration.Tests` (Stage 5B) |
-| P-32 | No cinematic grade (`LookProfile` bloom/halation/grain/split-tone/vignette) | reproduced | Phase 1 renders lack post chain | PostChain + LookProfile tests (Stage 3A) |
+| P-32 | No cinematic grade (`LookProfile` bloom/halation/grain/split-tone/vignette) | verified | `LookProfile.cs` + `PostChainRenderer.cs` + `tiers-and-pairings.png` | `FoundationsEngineTests` |
 | P-33 | Demo fixture too thin (20 s) to showcase styles | verified | `DemoFixtureV2.cs` (135 s, Drop 1 @ 45 s, Drop 2 @ 101 s, 3 palette fixtures) | `DemoFixtureV2_HasRequiredStructureAndCanonicalDrops` |
-| P-34 | No quality governor / LOD | open | Not yet implemented | QualityGovernor hysteresis tests (Stage 3A) |
-| P-35 | Text rendering quality (grayscale AA, ±8% scale reuse, OpenType, var-font weight) | open | `TextLayoutCache.cs` | Typography engine tests (Stage 3A) |
+| P-34 | No quality governor / LOD | verified | `QualityGovernor.cs` (`Ultra`/`High`/`Balanced`/`Low` hysteresis) | `QualityGovernor_HysteresisStepsDownAndUp` |
+| P-35 | Text rendering quality (grayscale AA, ±8% scale reuse, OpenType, var-font weight) | verified | `KineticWordChoreographer.cs` + `TextLayoutCache.cs` + `tiers-and-pairings.png` | `WordImportanceScorer_EnforcesStopwordCapAndThreeTiersPerPhrase` |
 | P-36 | Perimeter light quality (CPU/D2D stroke vs HLSL SDF shader pass) | verified | `PerimeterLightShader.cs` (D3D11 HLSL SDF + AcesLite + IGN dither) + `contact-light.png` | `PerimeterLightRenderer_RendersOrbitAndDropFrames_WithoutThrowing` |
-| P-37 | Photosensitivity safety (`FlashLimiter` + Reduce flashing toggle) | open | Not yet implemented | Flash luminance analyzer ≤ 3/s test (§3.5) |
+| P-37 | Photosensitivity safety (`FlashLimiter` + Reduce flashing toggle) | verified | `FlashLimiter.cs` + `SceneFrameState.ReduceFlashing` | `FlashLimiter_CapsAtThreePerSecondAndHonorsReduceFlashing` |
 | P-38 | Studio performance (live previews & WPF effects RAM/CPU) | open | Baseline Studio RAM in `stage0-memory.md` | Round-robin 12 fps preview budget (Stage 5A) |
 | P-39 | Fullscreen HUD missing or intrusive | open | Not yet implemented | Direct2D auto-hide HUD (Stage 1A/5A) |
 | P-40 | Tray menu doesn't match new UI | open | Win32 popup menu in `SystemTrayService.cs` | Restyled 260 px glass tray flyout (Stage 5A) |

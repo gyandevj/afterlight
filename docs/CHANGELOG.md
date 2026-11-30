@@ -1,5 +1,13 @@
 # Changelog
 
+## [Phase 2 - Stage 3A] - 2026-11-29
+### Added
+- **Bundled OFL Font Pack (`P-28`):** Bundled 15 OFL font files (14 families) in `Assets/Fonts/`, loaded via `IDWriteFactory5` in `BundledFontRegistry.cs`, and recorded in `THIRD_PARTY_NOTICES.md`.
+- **Typography & Color Foundations (`P-02`, `P-03`, `P-35`):** Implemented `WordImportanceScorer.cs` (`T0–T4`, stopword cap, hero rotation), `StyleFontPairings.cs`, `KineticWordChoreographer.cs` (karaoke wipe via `PushLayer`, ±8% scale bucketing), and `OklchColorEngine.cs` (gamut mapping, role bands, 900 ms crossfade, ≥ 7:1 contrast).
+- **Motion, Camera, Depth, Particles & Post-Chain (`P-25`, `P-27`, `P-32`, `P-34`):** Implemented `MotionMath` springs/easings, `CameraRig`, `DepthPlaneCompositor` (`P0–P3` + DoF), `ParticleSystem` (pooled, deterministic), `LookProfile`, `PostChainRenderer` (bright-pass, downsampled bloom, AcesLite, halation, split-tone, vignette, 24 Hz grain, CA, IGN dither), and `QualityGovernor`.
+- **Diagnostics & CLI:** Added `FoundationsShowcaseRenderer`, `PaletteSamplerRenderer`, `SceneLabWindow` (`--lab`), and `--contact-sheet` / `--out` / `--look` / `--no-tonemap`.
+- **Tests:** Added `FoundationsEngineTests` (`141/141` passing).
+
 ## [Phase 2 - Stage 2] - 2026-11-29
 ### Added
 - **Demo Fixture v2 (`P-33`):** Added 135 s showcase song (`DemoFixtureV2.cs`) with authored audio/build/drop curve (Drop 1 @ 45.0 s, Drop 2 @ 101.0 s), >=14-word dense line, 1-word lines, >=3 hook repeats, parenthetical backing vocals, sustained words >=1.2 s, place names, emoji nouns, literal emoji, non-Latin script, and 3 album-cover palette fixtures (`sunset`, `teal`, `mono`) via `--demo-v2` and `--palette`.

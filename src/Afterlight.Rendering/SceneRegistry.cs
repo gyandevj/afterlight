@@ -12,6 +12,9 @@ public sealed class SceneRegistry
     private readonly Dictionary<StyleId, ISceneRenderer> _byId = [];
     private readonly List<ISceneRenderer> _ordered = [];
 
+    private Scenes.Diagnostics.FoundationsShowcaseRenderer? _foundationsShowcase;
+    private Scenes.Diagnostics.PaletteSamplerRenderer? _paletteSampler;
+
     public SceneRegistry()
         : this(Assembly.GetExecutingAssembly())
     {
@@ -34,7 +37,8 @@ public sealed class SceneRegistry
 
         foreach (Type type in types)
         {
-            if (type.IsAbstract || type.IsInterface || !interfaceType.IsAssignableFrom(type))
+            if (type.IsAbstract || type.IsInterface || !interfaceType.IsAssignableFrom(type) ||
+                type.Namespace?.EndsWith(".Diagnostics", StringComparison.Ordinal) == true)
             {
                 continue;
             }
@@ -78,6 +82,17 @@ public sealed class SceneRegistry
         }
 
         string normalized = NormalizeToken(nameOrSlug);
+
+        if (normalized == "foundations")
+        {
+            renderer = _foundationsShowcase ??= new Scenes.Diagnostics.FoundationsShowcaseRenderer();
+            return true;
+        }
+        if (normalized == "palettesampler")
+        {
+            renderer = _paletteSampler ??= new Scenes.Diagnostics.PaletteSamplerRenderer();
+            return true;
+        }
 
         // Friendly aliases for CLI ergonomics
         if (normalized is "nativethread" or "messagethread" or "thread" or "messages")

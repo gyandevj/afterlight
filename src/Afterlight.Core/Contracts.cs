@@ -340,4 +340,8 @@ public sealed record SceneFrameState(
     float DropIntensity = 0f,
     bool IsDropActive = false,
     SongSection Section = SongSection.Verse,
-    float SectionProgress = 0f);
+    float SectionProgress = 0f,
+    Afterlight.Core.Color.ScenePalette? ResolvedPalette = null,
+    LookProfile? ActiveLook = null,
+    QualityTier Quality = QualityTier.High,
+    bool ReduceFlashing = false);

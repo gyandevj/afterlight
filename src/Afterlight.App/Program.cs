@@ -99,6 +99,19 @@ public static class Program
                 return ExecuteRenderVideo(args);
             }
 
+            if (HasFlag(args, "--contact-sheet"))
+            {
+                return ExecuteContactSheet(args);
+            }
+
+            if (HasFlag(args, "--lab"))
+            {
+                var wpfApp = Application.Current ?? new Application();
+                var lab = new Afterlight.Studio.Views.SceneLabWindow();
+                wpfApp.Run(lab);
+                return 0;
+            }
+
             if (HasFlag(args, "--smoke-stage"))
             {
                 return ExecuteLiveStage(args);
@@ -355,14 +368,17 @@ public static class Program
 
     private static int ExecuteRenderFrame(string[] args)
     {
-        string output = GetRequiredOption(args, "--output");
+        string output = GetOption(args, "--output") ?? GetRequiredOption(args, "--out");
         (int widthPx, int heightPx) = ParseSize(GetOption(args, "--size") ?? "1920x1080");
         float dpiScale = ParseFloat(GetOption(args, "--dpi"), 1f);
         float textScale = ParseFloat(GetOption(args, "--text-scale"), 1f);
         string fontFamily = GetOption(args, "--font") ?? TextLayoutCache.DefaultFontFamily;
         bool calibration = HasFlag(args, "--calibration");
         double defaultTime = calibration ? 6.3 : 5.9;
-        double timeSec = ParseDouble(GetOption(args, "--time"), defaultTime);
+        string? timeRaw = GetOption(args, "--time");
+        double timeSec = timeRaw is not null && timeRaw.EndsWith("ms", StringComparison.OrdinalIgnoreCase)
+            ? ParseDouble(timeRaw[..^2], defaultTime * 1000.0) / 1000.0
+            : ParseDouble(timeRaw, defaultTime);
         bool paused = HasFlag(args, "--paused");
         bool reducedMotion = HasFlag(args, "--reduced-motion");
         bool lightOnly = HasFlag(args, "--light-only");
@@ -372,13 +388,24 @@ public static class Program
 
         using GpuRenderDevice gpu = new();
         using StageCompositor compositor = new(gpu);
+        compositor.PostChain.EnableTonemap = !HasFlag(args, "--no-tonemap");
         SceneRegistry registry = new();
 
         string? styleArg = GetOption(args, "--style");
         ISceneRenderer? renderer = null;
         StyleId styleHint = StyleId.Constellation;
 
-        if (!lightOnly)
+        if (string.Equals(styleArg, "foundations", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(styleArg, "palettesampler", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(styleArg, "palette-sampler", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!registry.TryGetByName(styleArg!, out renderer))
+            {
+                throw new InvalidOperationException($"Diagnostic style '{styleArg}' not found.");
+            }
+            styleHint = renderer.StyleId;
+        }
+        else if (!lightOnly)
         {
             string targetStyle = styleArg ?? "constellation";
             if (!SceneRegistry.TryParseStyleId(targetStyle, out styleHint))
@@ -427,6 +454,10 @@ public static class Program
 
         using OffscreenRenderTarget target = new(gpu, widthPx, heightPx, dpiScale);
 
+        LookProfile? activeLook = (HasFlag(args, "--look") || string.Equals(styleArg, "foundations", StringComparison.OrdinalIgnoreCase))
+            ? LookProfile.ForStyle(styleHint)
+            : null;
+
         SceneFrameState state = new(
             Document: document,
             TimeSeconds: timeSec,
@@ -450,7 +481,8 @@ public static class Program
             DropIntensity: metrics.DropIntensity,
             IsDropActive: metrics.IsDropActive,
             Section: metrics.Section,
-            SectionProgress: metrics.SectionProgress);
+            SectionProgress: metrics.SectionProgress,
+            ActiveLook: activeLook);
 
         compositor.RenderFrame(target.TargetBitmap, renderer, in state, layerMode, bgMode, in lightOptions);
         target.SavePng(output, preserveAlpha: transparent);
@@ -458,6 +490,59 @@ public static class Program
         Console.WriteLine(
             $"Rendered PNG: {Path.GetFullPath(output)} ({widthPx}x{heightPx} @ {dpiScale:0.##}x DPI, " +
             $"style={(lightOnly ? "light-only" : styleHint.ToString())}, preset={palette.Name}, t={timeSec:0.###}s, gpu={gpu.AdapterDescription})");
+        return 0;
+    }
+
+    private static int ExecuteContactSheet(string[] args)
+    {
+        string output = GetOption(args, "--output") ?? GetRequiredOption(args, "--out");
+        string targetStyle = GetOption(args, "--style") ?? "constellation";
+        string? presetArg = GetOption(args, "--preset") ?? GetOption(args, "--palette");
+
+        using GpuRenderDevice gpu = new();
+        using StageCompositor compositor = new(gpu);
+        compositor.PostChain.EnableTonemap = !HasFlag(args, "--no-tonemap");
+        SceneRegistry registry = new();
+        if (!registry.TryGetByName(targetStyle, out ISceneRenderer renderer))
+        {
+            throw new ArgumentException($"Unknown style '{targetStyle}'.");
+        }
+
+        PalettePreset palette = presetArg is not null
+            ? PalettePreset.FromNameOrDefault(presetArg, renderer.StyleId)
+            : PalettePreset.FromNameOrDefault(null, renderer.StyleId);
+        LyricDocument doc = DemoFixtureV2.CreateDocument();
+
+        const int tileW = 480;
+        const int tileH = 270;
+        const int cols = 4;
+        const int rows = 3;
+        using OffscreenRenderTarget tileTarget = new(gpu, tileW, tileH, 1f);
+        byte[] tileBuf = new byte[tileW * tileH * 4];
+
+        var wb = new WriteableBitmap(cols * tileW, rows * tileH, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null);
+        for (int i = 0; i < DemoFixtureV2.CanonicalTimestamps.Length && i < 12; i++)
+        {
+            double t = DemoFixtureV2.CanonicalTimestamps[i];
+            AudioFrameMetrics m = DemoFixtureV2.EvaluateAudioMetrics(t);
+            var state = new SceneFrameState(
+                doc, t, false, tileTarget.WidthDip, tileTarget.HeightDip, 1f, 1f,
+                TextLayoutCache.DefaultFontFamily, palette, false, DemoFixture.DefaultDeterministicSeed,
+                m.Envelope, m.Transient, m.Bass, m.Mid, m.High, m.Rms, m.Beat, m.BuildAmount, m.DropIntensity, m.IsDropActive, m.Section, m.SectionProgress);
+            compositor.RenderFrame(tileTarget.TargetBitmap, renderer, in state, StageLayerMode.Together, StageBackgroundMode.OpaqueStage, PerimeterLightOptions.Standard);
+            tileTarget.CopyBgraPixels(tileBuf);
+
+            int r = i / cols;
+            int c = i % cols;
+            wb.WritePixels(new Int32Rect(c * tileW, r * tileH, tileW, tileH), tileBuf, tileW * 4, 0);
+        }
+
+        string fullOut = Path.GetFullPath(output);
+        Directory.CreateDirectory(Path.GetDirectoryName(fullOut)!);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(wb));
+        using FileStream fs = File.Create(fullOut);
+        encoder.Save(fs);
         return 0;
     }
 
@@ -479,13 +564,24 @@ public static class Program
 
         using GpuRenderDevice gpu = new();
         using StageCompositor compositor = new(gpu);
+        compositor.PostChain.EnableTonemap = !HasFlag(args, "--no-tonemap");
         SceneRegistry registry = new();
 
         string? styleArg = GetOption(args, "--style");
         ISceneRenderer? renderer = null;
         StyleId styleHint = StyleId.Constellation;
 
-        if (!lightOnly)
+        if (string.Equals(styleArg, "foundations", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(styleArg, "palettesampler", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(styleArg, "palette-sampler", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!registry.TryGetByName(styleArg!, out renderer))
+            {
+                throw new InvalidOperationException($"Diagnostic style '{styleArg}' not found.");
+            }
+            styleHint = renderer.StyleId;
+        }
+        else if (!lightOnly)
         {
             string targetStyle = styleArg ?? "constellation";
             if (!SceneRegistry.TryParseStyleId(targetStyle, out styleHint))
@@ -569,6 +665,7 @@ public static class Program
 
         using GpuRenderDevice gpu = new();
         using StageCompositor compositor = new(gpu);
+        compositor.PostChain.EnableTonemap = !HasFlag(args, "--no-tonemap");
         SceneRegistry registry = new();
 
         string styleArg = GetOption(args, "--style") ?? "constellation";
