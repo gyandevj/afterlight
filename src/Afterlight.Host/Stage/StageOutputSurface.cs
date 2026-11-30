@@ -60,7 +60,7 @@ public interface IStageOutputSurface : IDisposable
 /// </summary>
 public sealed class DirectCompositionOutputSurface : IStageOutputSurface
 {
-    public const double ImmersiveHudHideDelaySeconds = 2.0;
+    public const double ImmersiveHudHideDelaySeconds = 2.5;
 
     private const uint WS_POPUP = 0x80000000u;
     private const uint WS_EX_TOPMOST = 0x00000008u;
@@ -77,12 +77,16 @@ public sealed class DirectCompositionOutputSurface : IStageOutputSurface
     private const uint SWP_NOACTIVATE = 0x0010u;
 
     private const uint WM_DESTROY = 0x0002;
+    private const uint WM_PAINT = 0x000F;
     private const uint WM_CLOSE = 0x0010;
+    private const uint WM_ERASEBKGND = 0x0014;
+    private const uint WM_SETCURSOR = 0x0020;
     private const uint WM_MOUSEACTIVATE = 0x0021;
     private const uint WM_NCHITTEST = 0x0084;
     private const uint WM_KEYDOWN = 0x0100;
     private const uint WM_MOUSEMOVE = 0x0200;
     private const uint WM_LBUTTONDOWN = 0x0201;
+    private const int VK_F11 = 0x7A;
 
     private const int VK_ESCAPE = 0x1B;
     private const int VK_SPACE = 0x20;
@@ -445,9 +449,8 @@ public sealed class DirectCompositionOutputSurface : IStageOutputSurface
             BufferCount = 2,
             Scaling = Scaling.Stretch,
             SwapEffect = SwapEffect.FlipSequential,
-            AlphaMode = _mode == PresentationSurfaceMode.ClickThroughOverlay
-                ? Vortice.DXGI.AlphaMode.Premultiplied
-                : Vortice.DXGI.AlphaMode.Ignore,
+            // DirectComposition swap chains require Premultiplied alpha (ImmersiveFullscreen clears to opaque #000000).
+            AlphaMode = Vortice.DXGI.AlphaMode.Premultiplied,
             Flags = SwapChainFlags.None
         };
 
@@ -561,11 +564,26 @@ public sealed class DirectCompositionOutputSurface : IStageOutputSurface
                     }
                     break;
 
+                case WM_ERASEBKGND:
+                    return (IntPtr)1;
+
+                case WM_PAINT:
+                    ValidateRect(hwnd, IntPtr.Zero);
+                    return IntPtr.Zero;
+
+                case WM_SETCURSOR:
+                    if (surface._mode == PresentationSurfaceMode.ImmersiveFullscreen && !surface.IsHudVisible)
+                    {
+                        SetCursor(IntPtr.Zero);
+                        return (IntPtr)1;
+                    }
+                    break;
+
                 case WM_KEYDOWN:
                     if (surface._mode == PresentationSurfaceMode.ImmersiveFullscreen)
                     {
                         int vk = (int)wParam;
-                        if (vk == VK_ESCAPE)
+                        if (vk == VK_ESCAPE || vk == VK_F11)
                         {
                             surface.ImmersiveActionRequested?.Invoke(surface, ImmersiveStripAction.ExitImmersiveFullscreen);
                             return IntPtr.Zero;
@@ -644,4 +662,10 @@ public sealed class DirectCompositionOutputSurface : IStageOutputSurface
 
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
     private static extern IntPtr GetWindowLongPtrW(IntPtr hWnd, int nIndex);
+
+    [DllImport("user32.dll")]
+    private static extern bool ValidateRect(IntPtr hWnd, IntPtr lpRect);
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SetCursor(IntPtr hCursor);
 }

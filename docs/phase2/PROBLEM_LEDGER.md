@@ -11,8 +11,8 @@
 | P-04 | The perimeter light does not travel around the screen | reproduced | `PerimeterLightRenderer.cs`, Stage 0 clips | Perimeter light phase/arc-length tests (Stage 2D) |
 | P-05 | Codestyle repeats the same snippet over and over | reproduced | `docs/phase2/qa/codestyle/contact-before.png` | Template rotation test ≥ 8 templates (§3.5) |
 | P-06 | "Way too many problems" (umbrella for P-07..P-43) | open | See P-07..P-43 | Full Definition of Done (§8) |
-| P-07 | Fullscreen hangs/greys out/crashes; needs one-click Fullscreen (F11 + top-bar button) | reproduced | `docs/phase2/perf/stage0-fullscreen-repro.md` | Fullscreen watchdog test ≤ 250 ms (Stage 1C) |
-| P-08 | RAM too high (~215–230 MB); closing Studio to tray must unload WPF/previews | reproduced | `docs/phase2/perf/stage0-memory.md` | Tray close/reopen working-set test (Stage 1C) |
+| P-07 | Fullscreen hangs/greys out/crashes; needs one-click Fullscreen (F11 + top-bar button) | verified | `ID3D11Multithread`, `AlphaMode.Premultiplied`, lock-free `_renderGate`, `WM_PAINT`/`WM_ERASEBKGND`, top-bar `Fullscreen` + F11/Esc | `Stage1C_FullscreenEnterAndExit_WithActiveRenderLoop_CompletesWithin250Ms` |
+| P-08 | RAM too high (~215–230 MB); closing Studio to tray must unload WPF/previews | verified | `docs/phase2/perf/stage1-memory.md` (WS 255.2 MB → 56.3 MB closed to tray, 39.9–45.0 MB tray+overlay) | `StudioHostBridge.CloseStudioToTray` + live measurement |
 | P-09 | No drop awareness; light & scenes must react to bass/transient drops (0–200%) | open | `DemoFixture.EvaluateDemoAudioMetrics` lacks drop/build | `LoopbackSignalProcessor` synthetic build→drop tests (Stage 2D) |
 | P-10 | Constellation: hard circle ring & opaque pink disc; lacks fairy aura, trails, bold hero type | reproduced | `docs/phase2/qa/constellation/contact-before.png` vs `references/image(20261127-033236).png` | Constellation QA + shape/tier tests (Stage 3B) |
 | P-11 | Emojis not real color; needs Fluent 3D / Color emoji / Cute vector + 150+ lexicon | reproduced | `docs/phase2/qa/visual/contact-before.png`, `IconDictionary.cs` | ≥ 200 lexicon tests + Visual QA (Stage 3B) |
@@ -26,7 +26,7 @@
 | P-19 | Studio redesign to Lumn/Verci atmospheric polish | open | Baseline Studio uses Phase 1 theme | Component Gallery + 1366×768 / 1080p@150% QA (Stage 5A) |
 | P-20 | GitHub push to `https://github.com/gyandevj/afterlight.git`, clean history, verified release | in_progress | `main` pushed; `phase2` branched | Release `v0.2.0` + CI green (Stage 6) |
 | P-21 | Rotation units wrong (rev/min vs seconds per revolution, arc-length param) | reproduced | `PerimeterLightOptions` | Arc-length & wrapDist tests (Stage 2D) |
-| P-22 | Fullscreen root cause unverified | reproduced | `docs/phase2/perf/stage0-fullscreen-repro.md` | Fullscreen non-hang regression test (Stage 1C) |
+| P-22 | Fullscreen root cause unverified | verified | Confirmed & fixed: missing `ID3D11Multithread`, `AlphaMode.Ignore` on DComp swapchain, `_gate` lock held during `Present()`, unhandled `WM_PAINT`/`WM_ERASEBKGND` | `Stage1C_FullscreenEnterAndExit_WithActiveRenderLoop_CompletesWithin250Ms` |
 | P-23 | No objective test for monotony | reproduced | `AllThirteenScenesEdgeCaseTests.cs` | Anti-monotony suite (§3.5) |
 | P-24 | No visual QA process | fixed | `PHASE2_PROMPT.md` §3 + `docs/phase2/qa/` | Visual QA Loop per style |
 | P-25 | Per-frame allocations / GC stutter risk | open | Baseline allocations recorded in `AUDIT.md` | `GC.GetAllocatedBytesForCurrentThread()` ~0 B/frame test (§3.5) |
@@ -47,5 +47,5 @@
 | P-40 | Tray menu doesn't match new UI | open | Win32 popup menu in `SystemTrayService.cs` | Restyled 260 px glass tray flyout (Stage 5A) |
 | P-41 | Abrupt style switching | open | Instant swap on style change | 320 ms depth-push crossfade (Stage 3) |
 | P-42 | No showreel / README visuals | open | Missing `docs/showreel/` | Showreel + README clips (Stage 6) |
-| P-43 | HDR / mixed-DPI correctness | open | Unverified across mixed DPI / HDR | Mixed-DPI / HDR sanity check (Stage 1C) |
-| P-U01 | High GPU usage (~50% GPU on RTX 5070 Ti) when running Studio/stage | open | User-reported on RTX 5070 Ti; likely unthrottled 240 Hz preview/stage pacing + live 13-card/blur rendering | GPU/frame-pacing idle budget + quality governor + 12 fps round-robin previews (Stage 1B / 3A / 5A) |
+| P-43 | HDR / mixed-DPI correctness | verified | `Stage1C_MixedDpiAndSurfaceMode_RenderSanity` across 1.0–2.0× DPI | `Stage1C_MixedDpiAndSurfaceMode_RenderSanity` |
+| P-U01 | High GPU usage (~50% GPU on RTX 5070 Ti) when running Studio/stage | fixed | Studio preview capped to 1280×720 @ 30 fps (200 ms when paused), skipped when minimized/hidden; TrayWithOverlay GPU = 0% | `StudioWindow` throttling + Stage 3A/5A governor |

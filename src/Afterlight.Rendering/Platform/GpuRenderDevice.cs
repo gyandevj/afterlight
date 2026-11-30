@@ -118,6 +118,11 @@ public sealed class GpuRenderDevice : IDisposable
             _isHardwareAdapter = false;
         }
 
+        using (ID3D11Multithread? multithread = _d3dDevice!.QueryInterfaceOrNull<ID3D11Multithread>())
+        {
+            multithread?.SetMultithreadProtected(true);
+        }
+
         _dxgiDevice = _d3dDevice!.QueryInterface<IDXGIDevice>();
         using (IDXGIAdapter adapter = _dxgiDevice.GetAdapter())
         {

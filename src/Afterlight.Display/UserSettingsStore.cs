@@ -40,6 +40,8 @@ public sealed class AfterlightUserSettings
 
     public bool KeepScreenAwakeWhilePlaying { get; set; }
 
+    public bool StartMinimizedInTray { get; set; }
+
     public bool? ReducedMotionOverride { get; set; }
 
     /// <summary>

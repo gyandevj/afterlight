@@ -145,13 +145,25 @@ public static class Program
             enableGlobalShortcuts: true,
             enableDemoHardwareAudio: true);
 
-        using var bridge = new StudioHostBridge(appHost, enableBackgroundMediaDiscovery: true);
+        bool startInTray = HasFlag(args, "--tray") || settingsStore.Load().StartMinimizedInTray;
+        using var bridge = new StudioHostBridge(
+            appHost,
+            enableBackgroundMediaDiscovery: true,
+            startMinimizedInTray: startInTray,
+            keepAliveInTray: true);
 
         singleInstance.SecondInstanceActivated += (_, _) => bridge.ReopenAndFocusStudio();
         bridge.ShutdownCompleted += (_, _) => wpfApp.Dispatcher.BeginInvokeShutdown(DispatcherPriority.Normal);
 
-        // Show Studio immediately on Frame 1 (Constellation + MidnightEmber running local 20s demo)!
-        bridge.ShowInitialStudioWindow();
+        if (startInTray)
+        {
+            bridge.CloseStudioToTray();
+        }
+        else
+        {
+            // Show Studio immediately on Frame 1 (Constellation + MidnightEmber running local 20s demo)!
+            bridge.ShowInitialStudioWindow();
+        }
         wpfApp.Run();
 
         return 0;
@@ -186,7 +198,7 @@ public static class Program
             enableGlobalShortcuts: false,
             enableDemoHardwareAudio: false);
 
-        using var bridge = new StudioHostBridge(appHost, enableBackgroundMediaDiscovery: false);
+        using var bridge = new StudioHostBridge(appHost, enableBackgroundMediaDiscovery: false, keepAliveInTray: false);
 
         if (!string.IsNullOrWhiteSpace(styleArg) && SceneRegistry.TryParseStyleId(styleArg, out StyleId parsedStyle))
         {

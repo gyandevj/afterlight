@@ -195,6 +195,21 @@ public sealed class Direct2DPreviewRenderer : IDisposable
         return bmp;
     }
 
+    public void ReleaseCachedResources()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+        _thumbTarget?.Dispose();
+        _thumbTarget = null;
+        _mainTarget?.Dispose();
+        _mainTarget = null;
+        _mainBitmap = null;
+        _mainBuffer = [];
+        _thumbBuffer = [];
+    }
+
     public void Dispose()
     {
         if (_disposed)

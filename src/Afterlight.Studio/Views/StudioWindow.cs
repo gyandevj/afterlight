@@ -25,7 +25,6 @@ public sealed class StudioWindow : Window
     private readonly bool _ownsVm;
     private readonly DispatcherTimer _renderTimer;
     private int _frameTickCounter;
-    private bool _allowPermanentClose;
 
     private readonly Image _previewStageImage;
     private readonly Border _previewBackdropTint;
@@ -36,6 +35,7 @@ public sealed class StudioWindow : Window
     private readonly Button _pinButton;
     private readonly TextBlock _statusBadgeText;
     private readonly Button _showLyricsTopButton;
+    private readonly Button _fullscreenTopButton;
     private readonly StackPanel _paginationDotsPanel;
     private readonly WrapPanel _galleryWrapPanel;
     private readonly Border _popoverHostContainer;
@@ -277,7 +277,18 @@ public sealed class StudioWindow : Window
             cornerRadius: 14,
             padding: new Thickness(12, 5, 12, 5),
             fontSize: 11.8);
+        _showLyricsTopButton.Margin = new Thickness(0, 0, 6, 0);
         rightControls.Children.Add(_showLyricsTopButton);
+
+        _fullscreenTopButton = StudioTheme.CreatePillButton(
+            _vm.FullscreenButtonLabel,
+            "Toggle Fullscreen (F11)",
+            _vm.ToggleFullscreenCommand,
+            cornerRadius: 14,
+            padding: new Thickness(10, 5, 10, 5),
+            fontSize: 11.5);
+        AutomationProperties.SetName(_fullscreenTopButton, "Fullscreen");
+        rightControls.Children.Add(_fullscreenTopButton);
 
         topOverlayBar.Children.Add(rightControls);
         stageLayers.Children.Add(topOverlayBar);
@@ -450,12 +461,14 @@ public sealed class StudioWindow : Window
 
         Content = rootGrid;
 
+        _vm.EnsureGalleryThumbnailsGenerated();
+
         // Render Frame 1 synchronously BEFORE Show returns so the very first visible frame is Constellation on ink black!
         RenderPreviewOnce();
 
         _renderTimer = new DispatcherTimer(DispatcherPriority.Render)
         {
-            Interval = TimeSpan.FromMilliseconds(1000.0 / 60.0)
+            Interval = TimeSpan.FromMilliseconds(1000.0 / 30.0)
         };
         _renderTimer.Tick += OnRenderTimerTick;
         _renderTimer.Start();
@@ -481,7 +494,6 @@ public sealed class StudioWindow : Window
     /// </summary>
     public void ClosePermanently()
     {
-        _allowPermanentClose = true;
         Close();
     }
 
@@ -494,18 +506,25 @@ public sealed class StudioWindow : Window
 
     protected override void OnClosing(CancelEventArgs e)
     {
-        if (!_allowPermanentClose && _vm.IsShowActive)
-        {
-            // Closing Studio while a show is active keeps the tray and live presentation alive!
-            e.Cancel = true;
-            _renderTimer.Stop();
-            Hide();
-            return;
-        }
-
         _renderTimer.Stop();
+        _renderTimer.Tick -= OnRenderTimerTick;
         _vm.PropertyChanged -= OnViewModelPropertyChanged;
         _vm.DisplayRouting.StudioPlacementChanged -= OnStudioPlacementRescued;
+        SizeChanged -= OnWindowSizeChanged;
+        LocationChanged -= OnWindowBoundsPersisted;
+        StateChanged -= OnWindowStateChanged;
+        PreviewKeyDown -= OnWindowPreviewKeyDown;
+
+        _previewStageImage.Source = null;
+        foreach (TileUiElements tileUi in _tileElements.Values)
+        {
+            tileUi.Thumbnail.Source = null;
+        }
+        _tileElements.Clear();
+        _galleryWrapPanel.Children.Clear();
+        _popoverHostContainer.Child = null;
+        _vm.ReleaseStudioUiResources();
+
         if (_ownsVm)
         {
             _vm.Dispose();
@@ -824,8 +843,8 @@ public sealed class StudioWindow : Window
         double stageW = _previewBackdropTint.ActualWidth > 64 ? _previewBackdropTint.ActualWidth : Math.Max(480, Width - 28);
         double stageH = _previewBackdropTint.ActualHeight > 64 ? _previewBackdropTint.ActualHeight : Math.Max(260, (Height - 36) * 0.60);
 
-        int renderW = Math.Clamp((int)Math.Round(stageW * dpiScale), 480, 2560);
-        int renderH = Math.Clamp((int)Math.Round(stageH * dpiScale), 270, 1440);
+        int renderW = Math.Clamp((int)Math.Round(stageW * dpiScale), 480, 1280);
+        int renderH = Math.Clamp((int)Math.Round(stageH * dpiScale), 270, 720);
 
         MediaClockSnapshot clock = _vm.DisplayRouting.SharedClock.Sample();
         PalettePreset effectivePal = _vm.EvaluateEffectivePalette(clock.RawPositionSeconds);
@@ -864,7 +883,8 @@ public sealed class StudioWindow : Window
             return;
         }
 
-        double targetMs = _vm.BatteryMode30Fps ? (1000.0 / 30.0) : (1000.0 / 60.0);
+        MediaClockSnapshot clock = _vm.DisplayRouting.SharedClock.Sample();
+        double targetMs = clock.IsPaused ? 200.0 : (1000.0 / 30.0);
         if (Math.Abs(_renderTimer.Interval.TotalMilliseconds - targetMs) > 1.0)
         {
             _renderTimer.Interval = TimeSpan.FromMilliseconds(targetMs);
@@ -884,6 +904,7 @@ public sealed class StudioWindow : Window
         _pinButton.Content = _vm.IsPreviewedPinned ? "★ Pinned" : "☆ Pin";
         _statusBadgeText.Text = _vm.StudioStatusBadgeText;
         _showLyricsTopButton.Content = _vm.ShowLyricsButtonLabel;
+        _fullscreenTopButton.Content = _vm.FullscreenButtonLabel;
         _pickScreenBanner.Visibility = _vm.ShouldPromptForScreenSelection ? Visibility.Visible : Visibility.Collapsed;
         ShowInTaskbar = _vm.ShowStudioInTaskbar;
 
@@ -991,10 +1012,26 @@ public sealed class StudioWindow : Window
 
     private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Escape && _vm.OpenPopover != StudioPopoverKind.None)
+        if (e.Key == Key.F11)
         {
-            _vm.OpenPopover = StudioPopoverKind.None;
+            _vm.ToggleFullscreenCommand.Execute(null);
             e.Handled = true;
+            return;
+        }
+
+        if (e.Key == Key.Escape)
+        {
+            if (_vm.OpenPopover != StudioPopoverKind.None)
+            {
+                _vm.OpenPopover = StudioPopoverKind.None;
+                e.Handled = true;
+                return;
+            }
+            if (_vm.IsFullscreenActive)
+            {
+                _vm.ToggleFullscreenCommand.Execute(null);
+                e.Handled = true;
+            }
         }
     }
 

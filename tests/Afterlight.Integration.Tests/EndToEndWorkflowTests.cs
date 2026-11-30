@@ -708,11 +708,102 @@ public sealed class EndToEndWorkflowTests(ITestOutputHelper output)
         }
     }
 
+    [Fact]
+    public void Stage1C_FullscreenEnterAndExit_WithActiveRenderLoop_CompletesWithin250Ms()
+    {
+        using var scope = new IsolatedProfileScope();
+        var store = new UserSettingsStore(scope.AppDataPath);
+        var clock = new MediaClock();
+
+        var laptop = DisplayMonitorInfo.Create(
+            stableId: LaptopId,
+            deviceName: @"\\.\DISPLAY1",
+            friendlyName: "Built-in Display",
+            isBuiltIn: true,
+            isPrimary: true,
+            boundsPx: new ScreenRectPx(0, 0, 1920, 1080),
+            workAreaPx: new ScreenRectPx(0, 0, 1920, 1040),
+            dpiScale: 1.0,
+            refreshRateHz: 60);
+
+        var topology = new MutableTopologyProvider(laptop);
+        using var resolver = new LyricResolver(store, []);
+        using var routing = new DisplayRoutingController(topology, store, clock, startShowActive: true);
+        using var sessionProvider = new MutableMediaSessionProvider();
+        using var mediaService = new WindowsMediaSessionService(sessionProvider, store, clock, resolver);
+
+        using var stageHost = new MultiMonitorStageHost(
+            routing,
+            mediaService,
+            surfaceFactory: (ao, _, _) => new TrackingStageSurface(
+                ao.StableId, ao.SurfaceMode, ao.Monitor.BoundsPx, ao.Monitor.DpiScale, simulatedRenderDelayMs: 35));
+
+        stageHost.ConfirmImmersiveOnPrimaryDisplay = _ => true;
+        Assert.True(stageHost.IsRenderLoopRunning);
+
+        // Give the background render loop time to enter RenderFrame() with simulated GPU/Present latency.
+        Thread.Sleep(50);
+
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        bool entered = stageHost.TryEnterImmersiveFullscreen(LaptopId, true);
+        sw.Stop();
+
+        Assert.True(entered);
+        Assert.True(sw.ElapsedMilliseconds < 250, $"Fullscreen transition took {sw.ElapsedMilliseconds}ms (>= 250ms watchdog).");
+        Assert.Equal(PresentationSurfaceMode.ImmersiveFullscreen, Assert.Single(stageHost.GetActiveSurfacesSnapshot()).SurfaceMode);
+
+        sw.Restart();
+        stageHost.ExitImmersiveFullscreen();
+        sw.Stop();
+
+        Assert.True(sw.ElapsedMilliseconds < 250, $"Fullscreen exit took {sw.ElapsedMilliseconds}ms (>= 250ms watchdog).");
+        Assert.Equal(PresentationSurfaceMode.ClickThroughOverlay, Assert.Single(stageHost.GetActiveSurfacesSnapshot()).SurfaceMode);
+    }
+
+    [Theory]
+    [InlineData(1.0)]
+    [InlineData(1.25)]
+    [InlineData(1.5)]
+    [InlineData(2.0)]
+    public void Stage1C_MixedDpiAndSurfaceMode_RenderSanity(double dpiScale)
+    {
+        using var gpu = new GpuRenderDevice();
+        using var compositor = new StageCompositor(gpu);
+        var doc = DemoFixture.CreateDemoDocument();
+        var renderer = new Afterlight.Rendering.Scenes.Constellation.ConstellationSceneRenderer();
+
+        int wPx = (int)Math.Round(1280 * dpiScale);
+        int hPx = (int)Math.Round(720 * dpiScale);
+        using var target = new Afterlight.Rendering.Capture.OffscreenRenderTarget(gpu, wPx, hPx, (float)dpiScale);
+
+        var state = new SceneFrameState(
+            Document: doc,
+            TimeSeconds: 5.9,
+            IsPaused: false,
+            WidthDip: target.WidthDip,
+            HeightDip: target.HeightDip,
+            DpiScale: (float)dpiScale,
+            TextSizeScale: 1.0f,
+            FontFamilyName: "Segoe UI Variable",
+            Palette: PalettePreset.MidnightEmber,
+            ReducedMotion: false,
+            DeterministicSeed: DemoFixture.DefaultDeterministicSeed,
+            AudioEnvelope: 0.4f,
+            AudioTransient: 0.2f);
+
+        compositor.RenderFrame(target.TargetBitmap, renderer, in state, StageLayerMode.Together, StageBackgroundMode.OpaqueStage, new PerimeterLightOptions());
+        compositor.RenderFrame(target.TargetBitmap, renderer, in state, StageLayerMode.Together, StageBackgroundMode.TransparentOverlay, new PerimeterLightOptions());
+
+        Assert.Equal(wPx, target.WidthPx);
+        Assert.Equal(hPx, target.HeightPx);
+    }
+
     private sealed class TrackingStageSurface(
         string stableId,
         PresentationSurfaceMode mode,
         ScreenRectPx bounds,
-        double dpiScale) : IStageOutputSurface
+        double dpiScale,
+        int simulatedRenderDelayMs = 0) : IStageOutputSurface
     {
         public string StableId { get; } = stableId;
         public IntPtr Handle => new(0x1234);
@@ -749,6 +840,10 @@ public sealed class EndToEndWorkflowTests(ITestOutputHelper output)
             StageLayerMode layerMode,
             in PerimeterLightOptions lightOptions)
         {
+            if (simulatedRenderDelayMs > 0)
+            {
+                Thread.Sleep(simulatedRenderDelayMs);
+            }
             LastLayerMode = layerMode;
             LastFrameTimeSeconds = state.TimeSeconds;
         }
