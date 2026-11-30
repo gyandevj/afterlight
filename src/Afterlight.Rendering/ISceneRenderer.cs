@@ -12,6 +12,7 @@ public interface ISceneRenderer
     string FamilyName { get; }
     string Description { get; }
     bool PreservesCuratedPalette { get; }
+    LookProfile? DefaultLookProfile => null;
 
     void Render(
         ID2D1DeviceContext context,

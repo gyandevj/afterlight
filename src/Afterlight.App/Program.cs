@@ -513,10 +513,11 @@ public static class Program
             : PalettePreset.FromNameOrDefault(null, renderer.StyleId);
         LyricDocument doc = DemoFixtureV2.CreateDocument();
 
-        const int tileW = 480;
-        const int tileH = 270;
         const int cols = 4;
         const int rows = 3;
+        (int srcW, int srcH) = ParseSize(GetOption(args, "--size") ?? "1920x1080");
+        int tileW = Math.Max(160, srcW / cols);
+        int tileH = Math.Max(90, srcH / rows);
         using OffscreenRenderTarget tileTarget = new(gpu, tileW, tileH, 1f);
         byte[] tileBuf = new byte[tileW * tileH * 4];
 

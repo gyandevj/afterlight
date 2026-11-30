@@ -10,6 +10,7 @@
 
   <ItemGroup>
     <Content Include="Assets\Fonts\*.*" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Assets\FluentEmoji3D\*.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

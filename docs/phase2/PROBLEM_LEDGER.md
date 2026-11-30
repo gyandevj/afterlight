@@ -14,8 +14,8 @@
 | P-07 | Fullscreen hangs/greys out/crashes; needs one-click Fullscreen (F11 + top-bar button) | verified | `ID3D11Multithread`, `AlphaMode.Premultiplied`, lock-free `_renderGate`, `WM_PAINT`/`WM_ERASEBKGND`, top-bar `Fullscreen` + F11/Esc | `Stage1C_FullscreenEnterAndExit_WithActiveRenderLoop_CompletesWithin250Ms` |
 | P-08 | RAM too high (~215–230 MB); closing Studio to tray must unload WPF/previews | verified | `docs/phase2/perf/stage1-memory.md` (WS 255.2 MB → 56.3 MB closed to tray, 39.9–45.0 MB tray+overlay) | `StudioHostBridge.CloseStudioToTray` + live measurement |
 | P-09 | No drop awareness; light & scenes must react to bass/transient drops (0–200%) | verified | `WasapiLoopbackAnalyzer.cs`, `DemoFixtureV2.cs`, `t=45.2s` drop surge in `contact-light.png` | `DropDetectorTests` (Stage 2D) |
-| P-10 | Constellation: hard circle ring & opaque pink disc; lacks fairy aura, trails, bold hero type | reproduced | `docs/phase2/qa/constellation/contact-before.png` vs `references/image(20261127-033236).png` | Constellation QA + shape/tier tests (Stage 3B) |
-| P-11 | Emojis not real color; needs Fluent 3D / Color emoji / Cute vector + 150+ lexicon | reproduced | `docs/phase2/qa/visual/contact-before.png`, `IconDictionary.cs` | ≥ 200 lexicon tests + Visual QA (Stage 3B) |
+| P-10 | Constellation: hard circle ring & opaque pink disc; lacks fairy aura, trails, bold hero type | verified | `docs/phase2/qa/constellation/contact-after.png`, `critique-2.md` | `ConstellationPhrasePlanner_UsesAtLeastFiveShapes_AndHeroToBodyRatioAtLeast6To1` |
+| P-11 | Emojis not real color; needs Fluent 3D / Color emoji / Cute vector + 150+ lexicon | verified | `docs/phase2/qa/visual/contact-after.png`, `RichIconRenderer.cs`, `IconDictionary.cs` | `IconDictionary_Lexicon_200PlusCases_StopwordsAndUnicodeEmoji`, `RichIconRenderer_AllThreeStyles_RenderNonEmptyPixels` |
 | P-12 | Fisheye lacks dramatic variable sizing and steep perspective compression | reproduced | `docs/phase2/qa/fisheye/contact-before.png` | Hero:body ≥ 6:1 & Fisheye QA (Stage 3C) |
 | P-13 | Codestyle / Codestyle Visual repetitive and small | reproduced | `docs/phase2/qa/codestyle/contact-before.png`, `codestyle-visual/contact-before.png` | Template rotation ≥ 8 & QA (Stage 3C) |
 | P-14 | Branches needs 6 mystical themes + particles | reproduced | `docs/phase2/qa/branches/contact-before.png` | Theme/particle tests & QA (Stage 3D) |
@@ -33,7 +33,7 @@
 | P-26 | Drop detection needs build awareness and no-audio fallback | verified | `LoopbackSignalProcessor` + `InferNoAudioFallback` + `DemoFixtureV2` | `DropDetectorTests` |
 | P-27 | Glows clip/band without additive linear-light tone-map + dither | verified | `PostChainRenderer.cs` (AcesLite + IGN dither) + `glow-tonemap-comparison.png` | `FoundationsEngineTests` |
 | P-28 | Font pack too narrow | verified | 15 bundled OFL font files in `Assets/Fonts/` + `BundledFontRegistry.cs` + `THIRD_PARTY_NOTICES.md` | `FoundationsEngineTests` |
-| P-29 | Emoji look differs across Windows versions | open | Uses monochrome D2D paths only | Bundled Fluent 3D PNG atlas + tests (Stage 3B) |
+| P-29 | Emoji look differs across Windows versions | verified | Bundled 63 MIT Fluent Emoji 3D PNGs in `Assets/FluentEmoji3D/` + `THIRD_PARTY_NOTICES.md` | `RichIconRenderer_AllThreeStyles_RenderNonEmptyPixels` (Stage 3B) |
 | P-30 | Roster migration (13 styles, removing Map/Notifications → NativeDesign) | open | Phase 1 has 13 with Map/Notifications | Settings/Looks migration tests (Stage 4B) |
 | P-31 | Tests/docs must reflect 13-style roster; README screenshots regenerated | open | Phase 1 README/tests | `Afterlight.Scenes.Tests` + `Integration.Tests` (Stage 5B) |
 | P-32 | No cinematic grade (`LookProfile` bloom/halation/grain/split-tone/vignette) | verified | `LookProfile.cs` + `PostChainRenderer.cs` + `tiers-and-pairings.png` | `FoundationsEngineTests` |
@@ -45,7 +45,7 @@
 | P-38 | Studio performance (live previews & WPF effects RAM/CPU) | open | Baseline Studio RAM in `stage0-memory.md` | Round-robin 12 fps preview budget (Stage 5A) |
 | P-39 | Fullscreen HUD missing or intrusive | open | Not yet implemented | Direct2D auto-hide HUD (Stage 1A/5A) |
 | P-40 | Tray menu doesn't match new UI | open | Win32 popup menu in `SystemTrayService.cs` | Restyled 260 px glass tray flyout (Stage 5A) |
-| P-41 | Abrupt style switching | open | Instant swap on style change | 320 ms depth-push crossfade (Stage 3) |
+| P-41 | Abrupt style switching | verified | `StyleTransitionController.cs` (320 ms depth-push crossfade) | `StyleTransitionController_BlendsOver320Ms` (Stage 3B) |
 | P-42 | No showreel / README visuals | open | Missing `docs/showreel/` | Showreel + README clips (Stage 6) |
 | P-43 | HDR / mixed-DPI correctness | verified | `Stage1C_MixedDpiAndSurfaceMode_RenderSanity` across 1.0–2.0× DPI | `Stage1C_MixedDpiAndSurfaceMode_RenderSanity` |
 | P-U01 | High GPU usage (~50% GPU on RTX 5070 Ti) when running Studio/stage | fixed | Studio preview capped to 1280×720 @ 30 fps (200 ms when paused), skipped when minimized/hidden; TrayWithOverlay GPU = 0% | `StudioWindow` throttling + Stage 3A/5A governor |

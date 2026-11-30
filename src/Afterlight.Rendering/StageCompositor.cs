@@ -79,7 +79,13 @@ public sealed class StageCompositor : IDisposable
             if (layerMode != StageLayerMode.LightOnly && sceneRenderer is not null)
             {
                 context.Transform = System.Numerics.Matrix3x2.Identity;
-                if (state.ActiveLook is { } look &&
+                LookProfile? look = state.ActiveLook ?? sceneRenderer.DefaultLookProfile;
+                bool hasVisibleLyrics = state.Document.Lines.Count > 0 &&
+                                        state.Document.Precision is not (TimingPrecision.None or TimingPrecision.Instrumental);
+
+                if (look is not null &&
+                    hasVisibleLyrics &&
+                    backgroundMode == StageBackgroundMode.OpaqueStage &&
                     _postChain.TryBeginSceneTarget(_gpu, (int)MathF.Round(state.WidthDip * dpiScale), (int)MathF.Round(state.HeightDip * dpiScale), dpiScale, 0.5f, out ID2D1Bitmap1? sceneBmp) &&
                     sceneBmp is not null)
                 {

@@ -349,6 +349,9 @@ public sealed class PostChainRenderer : IDisposable
         }
 
         float4 CompositePS(VSOut i) : SV_Target {
+            if (i.pos.x < 2.0 || i.pos.y < 2.0 || i.pos.x >= uRes.x - 2.0 || i.pos.y >= uRes.y - 2.0) {
+                return float4(0.0, 0.0, 0.0, 0.0);
+            }
             float2 centered = i.uv - 0.5;
             float ca = uGrade.w / max(uRes.x, 1.0);
             float4 baseC = tex0.Sample(samp0, i.uv);
@@ -377,9 +380,10 @@ public sealed class PostChainRenderer : IDisposable
             float dist2 = dot(centered * float2(1.0, 0.85), centered * float2(1.0, 0.85));
             col *= 1.0 - saturate(dist2 * 2.2 * uGrade.z);
 
-            // 24Hz film grain
+            // 24Hz film grain (gated by visible luminance so pure #000000 frames stay pure #000000)
+            float grainMask = smoothstep(0.002, 0.03, luma + dot(glowTotal, 0.333));
             float gNoise = frac(52.9829189 * frac(dot(i.pos.xy + uTimeSplit.x * 13.7, float2(0.06711056, 0.00583715))));
-            col += (gNoise - 0.5) * uGrade.y * 0.35;
+            col += (gNoise - 0.5) * uGrade.y * 0.35 * grainMask;
 
             float3 srgb = pow(saturate(col), 1.0 / 2.2);
             // Blue-noise/IGN dither +/- 0.5/255

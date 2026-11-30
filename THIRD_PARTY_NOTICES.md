@@ -61,3 +61,10 @@ The following open-licensed font families are bundled under `Assets/Fonts/` for 
 - **Bricolage Grotesque** (`BricolageGrotesque[opsz,wdth,wght].ttf`) — Mathieu Triay (OFL-1.1)
 - **JetBrains Mono** (`JetBrainsMono[wght].ttf`) — JetBrains (OFL-1.1)
 - **Nunito** (`Nunito[wght].ttf`) — Vernon Adams / Cyreal (OFL-1.1)
+
+
+---
+
+## Bundled 3D Emoji Artwork (MIT License)
+
+- **Microsoft Fluent UI Emoji (3D PNGs)** (`Assets/FluentEmoji3D/*.png`) — Copyright (c) Microsoft Corporation, licensed under the **MIT License** (`https://github.com/microsoft/fluentui-emoji`).
