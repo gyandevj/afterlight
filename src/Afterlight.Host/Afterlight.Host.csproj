@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Afterlight.Host</RootNamespace>
+    <AssemblyName>Afterlight.Host</AssemblyName>
+    <UseWPF>true</UseWPF>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Afterlight.Core\Afterlight.Core.csproj" />
+    <ProjectReference Include="..\Afterlight.Rendering\Afterlight.Rendering.csproj" />
+    <ProjectReference Include="..\Afterlight.Display\Afterlight.Display.csproj" />
+    <ProjectReference Include="..\Afterlight.Media\Afterlight.Media.csproj" />
+    <ProjectReference Include="..\Afterlight.Studio\Afterlight.Studio.csproj" />
+  </ItemGroup>
+</Project>

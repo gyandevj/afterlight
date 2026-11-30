@@ -1,0 +1,22 @@
+# Build outputs
+[Bb]in/
+[Oo]bj/
+artifacts/
+dist/
+publish/
+
+# IDE & user files
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+.vs/
+.vscode/
+.idea/
+
+# Local tools & caches
+.dotnet/
+tools/verify/__pycache__/
+*.pyc
+Thumbs.db
+.DS_Store

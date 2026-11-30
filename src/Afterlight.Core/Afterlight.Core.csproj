@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Afterlight.Core</RootNamespace>
+    <AssemblyName>Afterlight.Core</AssemblyName>
+  </PropertyGroup>
+</Project>

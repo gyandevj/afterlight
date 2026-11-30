@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Afterlight.Display</RootNamespace>
+    <AssemblyName>Afterlight.Display</AssemblyName>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Afterlight.Core\Afterlight.Core.csproj" />
+  </ItemGroup>
+</Project>

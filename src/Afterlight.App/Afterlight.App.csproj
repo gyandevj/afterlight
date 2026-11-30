@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>Afterlight.App</RootNamespace>
+    <AssemblyName>Afterlight</AssemblyName>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Afterlight.Core\Afterlight.Core.csproj" />
+    <ProjectReference Include="..\Afterlight.Rendering\Afterlight.Rendering.csproj" />
+    <ProjectReference Include="..\Afterlight.Display\Afterlight.Display.csproj" />
+    <ProjectReference Include="..\Afterlight.Media\Afterlight.Media.csproj" />
+    <ProjectReference Include="..\Afterlight.Studio\Afterlight.Studio.csproj" />
+    <ProjectReference Include="..\Afterlight.Host\Afterlight.Host.csproj" />
+  </ItemGroup>
+</Project>
