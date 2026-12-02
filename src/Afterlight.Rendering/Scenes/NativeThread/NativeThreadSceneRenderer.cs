@@ -18,13 +18,15 @@ namespace Afterlight.Rendering.Scenes.NativeThread;
 /// - Smooth upward stack lift (~280ms cubic ease-out, or clean instant step under ReducedMotion)
 ///   and spatial top-gradient dissolve matching <c>snapgram.io_yy54ppdsj2zr.mp4</c>.
 /// </summary>
-public sealed class NativeThreadSceneRenderer : ISceneRenderer
+public sealed class NativeThreadSceneRenderer : ISceneRenderer, IDisposable
 {
     private const double LiftDurationSeconds = 0.28;
     private const double BubbleAppearDurationSeconds = 0.18;
 
+    private readonly NativeThreadCardSurfaceCache _cardSurfaces = new();
     private PlanCacheKey _cachedKey;
     private NativeThreadScenePlan? _cachedPlan;
+    private bool _disposed;
 
     public StyleId StyleId => StyleId.NativeDesign;
     public string DisplayName => "Native Design";
@@ -118,11 +120,21 @@ public sealed class NativeThreadSceneRenderer : ISceneRenderer
 
         // Determine visible window of recent items (up to 4 items: newest + up to 3 older context items)
         int minIndex = Math.Max(0, latestStartedIndex - 3);
+        int nextCardSlot = 0;
 
         // Render older context items inside a vertical top-gradient opacity mask so cards moving upward
         // dissolve smoothly into #000000 / transparent at the top of the thread column (matching reel 08.80s-10.20s!)
-        bool hasOlderItems = latestStartedIndex > minIndex;
-        if (hasOlderItems)
+        bool hasVisibleOlderItems = false;
+        for (int i = minIndex; i < latestStartedIndex; i++)
+        {
+            if (ComputeOlderItemAlpha(items, i, latestStartedIndex, t, state.ReducedMotion) * masterAlpha > 0.004f)
+            {
+                hasVisibleOlderItems = true;
+                break;
+            }
+        }
+
+        if (hasVisibleOlderItems)
         {
             using ID2D1GradientStopCollection maskStops = context.CreateGradientStopCollection(
             [
@@ -163,6 +175,8 @@ public sealed class NativeThreadSceneRenderer : ISceneRenderer
                     RenderThreadItem(
                         context,
                         textCache,
+                        _cardSurfaces,
+                        ref nextCardSlot,
                         plan,
                         items[i],
                         latestStartedIndex,
@@ -183,6 +197,8 @@ public sealed class NativeThreadSceneRenderer : ISceneRenderer
         RenderThreadItem(
             context,
             textCache,
+            _cardSurfaces,
+            ref nextCardSlot,
             plan,
             items[latestStartedIndex],
             latestStartedIndex,
@@ -196,6 +212,8 @@ public sealed class NativeThreadSceneRenderer : ISceneRenderer
     private static void RenderThreadItem(
         ID2D1DeviceContext context,
         TextLayoutCache textCache,
+        NativeThreadCardSurfaceCache cardSurfaces,
+        ref int nextCardSlot,
         NativeThreadScenePlan plan,
         ThreadItemPlan item,
         int latestStartedIndex,
@@ -246,9 +264,12 @@ public sealed class NativeThreadSceneRenderer : ISceneRenderer
 
         if (item.AttachmentKind != AttachmentKind.None)
         {
+            int cardSlot = nextCardSlot++;
             VectorMapCardRenderer.RenderAttachmentCard(
                 context,
                 textCache,
+                cardSurfaces,
+                cardSlot,
                 item,
                 itemRect,
                 itemAlpha,
@@ -477,7 +498,7 @@ public sealed class NativeThreadSceneRenderer : ISceneRenderer
         }
     }
 
-    private static void RenderPlainTextPreview(
+    private void RenderPlainTextPreview(
         ID2D1DeviceContext context,
         TextLayoutCache textCache,
         NativeThreadScenePlan plan,
@@ -491,6 +512,7 @@ public sealed class NativeThreadSceneRenderer : ISceneRenderer
 
         double virtualScrollBottom = plan.Items[count - 1].StaticBottomDip;
         float screenAnchorBottomY = plan.ScreenBottomAnchorY;
+        int nextCardSlot = 0;
 
         for (int i = 0; i < count; i++)
         {
@@ -499,6 +521,8 @@ public sealed class NativeThreadSceneRenderer : ISceneRenderer
             RenderThreadItem(
                 context,
                 textCache,
+                _cardSurfaces,
+                ref nextCardSlot,
                 plan,
                 item,
                 count - 1,
@@ -651,6 +675,17 @@ public sealed class NativeThreadSceneRenderer : ISceneRenderer
     }
 
     private static float Lerp(float a, float b, float t) => a + (b - a) * Math.Clamp(t, 0f, 1f);
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        _cardSurfaces.Dispose();
+    }
 
     private readonly record struct PlanCacheKey(
         LyricDocument Document,

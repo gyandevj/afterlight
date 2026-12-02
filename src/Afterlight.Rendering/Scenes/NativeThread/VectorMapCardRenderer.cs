@@ -3,9 +3,121 @@ using Afterlight.Core;
 using Afterlight.Rendering.Text;
 using Vortice.Direct2D1;
 using Vortice.DirectWrite;
+using Vortice.DXGI;
 using Vortice.Mathematics;
 
 namespace Afterlight.Rendering.Scenes.NativeThread;
+
+/// <summary>
+/// Reusable offscreen D2D1 device context + slot-indexed bitmap pool for rendering rounded attachment
+/// cards without <c>PushLayer(GeometricMask)</c>, eliminating hardware GPU layer-atlas / clip-mask
+/// ±1 LSB rounding jitter while preserving zero per-frame allocations after warmup.
+/// </summary>
+internal sealed class NativeThreadCardSurfaceCache : IDisposable
+{
+    private sealed class SurfaceSlot
+    {
+        public ID2D1Bitmap1? Bitmap;
+        public int WidthPx;
+        public int HeightPx;
+        public float DpiX;
+        public float DpiY;
+    }
+
+    private readonly List<SurfaceSlot> _slots = new(2);
+    private ID2D1DeviceContext? _cardContext;
+    private IntPtr _cachedDevicePtr;
+    private bool _disposed;
+
+    public bool TryAcquire(
+        ID2D1DeviceContext mainContext,
+        int slotIndex,
+        int widthPx,
+        int heightPx,
+        float dpiX,
+        float dpiY,
+        out ID2D1DeviceContext cardContext,
+        out ID2D1Bitmap1 cardBitmap)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+
+        cardContext = null!;
+        cardBitmap = null!;
+
+        if (widthPx < 2 || heightPx < 2)
+        {
+            return false;
+        }
+
+        using ID2D1Device device = mainContext.Device;
+        if (_cardContext is null || _cachedDevicePtr != device.NativePointer)
+        {
+            ReleaseResources();
+            _cachedDevicePtr = device.NativePointer;
+            _cardContext = device.CreateDeviceContext(DeviceContextOptions.None);
+        }
+
+        while (_slots.Count <= slotIndex)
+        {
+            _slots.Add(new SurfaceSlot());
+        }
+
+        SurfaceSlot slot = _slots[slotIndex];
+        bool dpiChanged = MathF.Abs(slot.DpiX - dpiX) > 0.01f || MathF.Abs(slot.DpiY - dpiY) > 0.01f;
+        if (slot.Bitmap is null || dpiChanged || slot.WidthPx < widthPx || slot.HeightPx < heightPx)
+        {
+            int allocW = dpiChanged ? widthPx : Math.Max(slot.WidthPx, widthPx);
+            int allocH = dpiChanged ? heightPx : Math.Max(slot.HeightPx, heightPx);
+
+            slot.Bitmap?.Dispose();
+            slot.Bitmap = _cardContext.CreateBitmap(
+                new SizeI(allocW, allocH),
+                IntPtr.Zero,
+                0,
+                new BitmapProperties1(
+                    new Vortice.DCommon.PixelFormat(Format.B8G8R8A8_UNorm, Vortice.DCommon.AlphaMode.Premultiplied),
+                    dpiX,
+                    dpiY,
+                    BitmapOptions.Target));
+            slot.WidthPx = allocW;
+            slot.HeightPx = allocH;
+            slot.DpiX = dpiX;
+            slot.DpiY = dpiY;
+        }
+
+        cardContext = _cardContext;
+        cardBitmap = slot.Bitmap;
+        return true;
+    }
+
+    private void ReleaseResources()
+    {
+        for (int i = 0; i < _slots.Count; i++)
+        {
+            _slots[i].Bitmap?.Dispose();
+            _slots[i].Bitmap = null;
+            _slots[i].WidthPx = 0;
+            _slots[i].HeightPx = 0;
+            _slots[i].DpiX = 0f;
+            _slots[i].DpiY = 0f;
+        }
+
+        _cardContext?.Dispose();
+        _cardContext = null;
+        _cachedDevicePtr = IntPtr.Zero;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
+        ReleaseResources();
+    }
+}
 
 /// <summary>
 /// Renders integrated rounded attachment cards inside the Native Design message thread:
@@ -21,6 +133,8 @@ internal static class VectorMapCardRenderer
     public static void RenderAttachmentCard(
         ID2D1DeviceContext context,
         TextLayoutCache textCache,
+        NativeThreadCardSurfaceCache cardSurfaces,
+        int cardSlotIndex,
         ThreadItemPlan item,
         Rect cardRect,
         float itemAlpha,
@@ -42,60 +156,87 @@ internal static class VectorMapCardRenderer
             RadiusY = item.CornerRadiusDip
         };
 
-        using ID2D1RoundedRectangleGeometry cardClipGeo = context.Factory.CreateRoundedRectangleGeometry(outerRounded);
+        context.GetDpi(out float dpiX, out float dpiY);
+        if (dpiX < 1f) dpiX = 96f;
+        if (dpiY < 1f) dpiY = 96f;
 
-        // Clip header + footer cleanly to the rounded card silhouette
-        LayerParameters1 clipParams = new()
+        float scaleX = dpiX / 96f;
+        float scaleY = dpiY / 96f;
+
+        // Align the offscreen bitmap origin to exact integer physical pixels so interior vectors
+        // and DirectWrite text map 1:1 to target pixels with zero subpixel resampling blur.
+        float snapLeft = MathF.Floor(cardRect.Left * scaleX) / scaleX;
+        float snapTop = MathF.Floor(cardRect.Top * scaleY) / scaleY;
+        float localLeft = cardRect.Left - snapLeft;
+        float localTop = cardRect.Top - snapTop;
+        int requiredW = Math.Max(2, (int)MathF.Ceiling((localLeft + cardRect.Width) * scaleX) + 2);
+        int requiredH = Math.Max(2, (int)MathF.Ceiling((localTop + cardRect.Height) * scaleY) + 2);
+
+        if (cardSurfaces.TryAcquire(
+                context,
+                cardSlotIndex,
+                requiredW,
+                requiredH,
+                dpiX,
+                dpiY,
+                out ID2D1DeviceContext cardCtx,
+                out ID2D1Bitmap1 cardBmp))
         {
-            ContentBounds = cardRect,
-            GeometricMask = cardClipGeo,
-            MaskAntialiasMode = AntialiasMode.PerPrimitive,
-            MaskTransform = Matrix3x2.Identity,
-            Opacity = itemAlpha,
-            OpacityBrush = null,
-            LayerOptions = LayerOptions1.None
-        };
+            Rect localCardRect = new(localLeft, localTop, cardRect.Width, cardRect.Height);
 
-        context.PushLayer(clipParams, null!);
-        try
-        {
-            Rect headerRect = new(cardRect.Left, cardRect.Top, cardRect.Width, item.HeaderHeightDip);
-            Rect footerRect = new(cardRect.Left, cardRect.Top + item.HeaderHeightDip, cardRect.Width, cardRect.Height - item.HeaderHeightDip);
+            cardCtx.Target = cardBmp;
+            cardCtx.SetDpi(dpiX, dpiY);
+            cardCtx.AntialiasMode = context.AntialiasMode;
+            cardCtx.TextAntialiasMode = context.TextAntialiasMode;
+            cardCtx.Transform = Matrix3x2.Identity;
 
-            if (item.AttachmentKind == AttachmentKind.LocationMap)
+            cardCtx.BeginDraw();
+            try
             {
-                DrawVectorLocationMapHeader(context, item, headerRect, scale, timeSeconds, reducedMotion);
+                cardCtx.Clear(new Color4(0f, 0f, 0f, 0f));
+                DrawCardInterior(cardCtx, textCache, item, localCardRect, scale, timeSeconds, reducedMotion, drawTimedLyricCallback);
             }
-            else
+            finally
             {
-                DrawAbstractWaveformHeader(context, item, headerRect, scale, timeSeconds, reducedMotion);
+                cardCtx.EndDraw();
+                cardCtx.Target = null;
             }
 
-            // Lower warm dark-brown footer (#2A190F)
-            using ID2D1SolidColorBrush footerBrush = context.CreateSolidColorBrush(NativeThreadPalette.CardFooterFill.ToColor4());
-            context.FillRectangle(footerRect, footerBrush);
-
-            // Subtle 1px horizontal divider between map header and footer
-            using ID2D1SolidColorBrush seamBrush = context.CreateSolidColorBrush(NativeThreadPalette.CardSeamLine.ToColor4());
-            float seamY = footerRect.Top;
-            context.DrawLine(
-                new Vector2(cardRect.Left, seamY),
-                new Vector2(cardRect.Right, seamY),
-                seamBrush,
-                MathF.Max(1.0f, 1.0f * scale));
-
-            // Timed word-by-word lyric inside footer (drawn with opacity 1.0 inside our itemAlpha layer)
-            Vector2 lyricOrigin = new(
-                cardRect.Left + item.PaddingXDip - item.TextLeftOffsetDip,
-                cardRect.Top + item.PaddingTopDip);
-            drawTimedLyricCallback(context, lyricOrigin, 1.0f);
-
-            // Place / note caption row with tiny vector icon below lyric
-            DrawFooterCaption(context, textCache, item, cardRect, scale);
+            using ID2D1BitmapBrush1 cardBrush = context.CreateBitmapBrush(
+                cardBmp,
+                new BitmapBrushProperties1
+                {
+                    ExtendModeX = ExtendMode.Clamp,
+                    ExtendModeY = ExtendMode.Clamp,
+                    InterpolationMode = InterpolationMode.Linear
+                });
+            cardBrush.Transform = Matrix3x2.CreateTranslation(snapLeft, snapTop);
+            cardBrush.Opacity = itemAlpha;
+            context.FillRoundedRectangle(outerRounded, cardBrush);
         }
-        finally
+        else
         {
-            context.PopLayer();
+            using ID2D1RoundedRectangleGeometry cardClipGeo = context.Factory.CreateRoundedRectangleGeometry(outerRounded);
+            LayerParameters1 clipParams = new()
+            {
+                ContentBounds = cardRect,
+                GeometricMask = cardClipGeo,
+                MaskAntialiasMode = AntialiasMode.PerPrimitive,
+                MaskTransform = Matrix3x2.Identity,
+                Opacity = itemAlpha,
+                OpacityBrush = null,
+                LayerOptions = LayerOptions1.None
+            };
+
+            context.PushLayer(clipParams, null!);
+            try
+            {
+                DrawCardInterior(context, textCache, item, cardRect, scale, timeSeconds, reducedMotion, drawTimedLyricCallback);
+            }
+            finally
+            {
+                context.PopLayer();
+            }
         }
 
         // Crisp 1px outer card border definition
@@ -105,6 +246,51 @@ internal static class VectorMapCardRenderer
             activeGlow * 0.65f);
         using ID2D1SolidColorBrush borderBrush = context.CreateSolidColorBrush(borderCol.ToColor4(itemAlpha));
         context.DrawRoundedRectangle(outerRounded, borderBrush, MathF.Max(1.0f, 1.05f * scale));
+    }
+
+    private static void DrawCardInterior(
+        ID2D1DeviceContext context,
+        TextLayoutCache textCache,
+        ThreadItemPlan item,
+        Rect cardRect,
+        float scale,
+        double timeSeconds,
+        bool reducedMotion,
+        Action<ID2D1DeviceContext, Vector2, float> drawTimedLyricCallback)
+    {
+        Rect headerRect = new(cardRect.Left, cardRect.Top, cardRect.Width, item.HeaderHeightDip);
+        Rect footerRect = new(cardRect.Left, cardRect.Top + item.HeaderHeightDip, cardRect.Width, cardRect.Height - item.HeaderHeightDip);
+
+        if (item.AttachmentKind == AttachmentKind.LocationMap)
+        {
+            DrawVectorLocationMapHeader(context, item, headerRect, scale, timeSeconds, reducedMotion);
+        }
+        else
+        {
+            DrawAbstractWaveformHeader(context, item, headerRect, scale, timeSeconds, reducedMotion);
+        }
+
+        // Lower warm dark-brown footer (#2A190F)
+        using ID2D1SolidColorBrush footerBrush = context.CreateSolidColorBrush(NativeThreadPalette.CardFooterFill.ToColor4());
+        context.FillRectangle(footerRect, footerBrush);
+
+        // Subtle 1px horizontal divider between map header and footer
+        using ID2D1SolidColorBrush seamBrush = context.CreateSolidColorBrush(NativeThreadPalette.CardSeamLine.ToColor4());
+        float seamY = footerRect.Top;
+        context.DrawLine(
+            new Vector2(cardRect.Left, seamY),
+            new Vector2(cardRect.Right, seamY),
+            seamBrush,
+            MathF.Max(1.0f, 1.0f * scale));
+
+        // Timed word-by-word lyric inside footer (drawn with opacity 1.0 inside the card surface)
+        Vector2 lyricOrigin = new(
+            cardRect.Left + item.PaddingXDip - item.TextLeftOffsetDip,
+            cardRect.Top + item.PaddingTopDip);
+        drawTimedLyricCallback(context, lyricOrigin, 1.0f);
+
+        // Place / note caption row with tiny vector icon below lyric
+        DrawFooterCaption(context, textCache, item, cardRect, scale);
     }
 
     private static void DrawVectorLocationMapHeader(
