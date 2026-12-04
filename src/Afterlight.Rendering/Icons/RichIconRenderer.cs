@@ -60,7 +60,7 @@ public sealed class RichIconRenderer : IDisposable
             {
                 using IWICBitmapDecoder decoder = wf.CreateDecoderFromFileName(path, FileAccess.Read, DecodeOptions.CacheOnLoad);
                 using IWICBitmapFrameDecode frame = decoder.GetFrame(0);
-                using IWICFormatConverter converter = wicFactory.CreateFormatConverter();
+                using IWICFormatConverter converter = wf.CreateFormatConverter();
                 converter.Initialize(frame, PixelFormat.Format32bppPBGRA, BitmapDitherType.None, null, 0.0, BitmapPaletteType.MedianCut);
                 ID2D1Bitmap bmp = context.CreateBitmapFromWicBitmap(converter);
                 _fluentBitmaps[slug] = bmp;

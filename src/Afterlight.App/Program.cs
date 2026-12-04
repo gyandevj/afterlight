@@ -531,6 +531,32 @@ public static class Program
                 TextLayoutCache.DefaultFontFamily, palette, false, DemoFixture.DefaultDeterministicSeed,
                 m.Envelope, m.Transient, m.Bass, m.Mid, m.High, m.Rms, m.Beat, m.BuildAmount, m.DropIntensity, m.IsDropActive, m.Section, m.SectionProgress);
             compositor.RenderFrame(tileTarget.TargetBitmap, renderer, in state, StageLayerMode.Together, StageBackgroundMode.OpaqueStage, PerimeterLightOptions.Standard);
+
+            // Stamp crisp corner timestamp label (K01..K12) on QA contact-sheet tile (§3.2 #2)
+            Vortice.Direct2D1.ID2D1DeviceContext labelDc = gpu.D2DContext;
+            labelDc.Target = tileTarget.TargetBitmap;
+            labelDc.SetDpi(96f, 96f);
+            labelDc.Transform = System.Numerics.Matrix3x2.Identity;
+            labelDc.BeginDraw();
+            try
+            {
+                string label = $"K{i + 1:00} ({t:0.#}s)";
+                float labelSize = MathF.Max(10f, tileH * 0.036f);
+                (Vortice.DirectWrite.IDWriteTextLayout lblLayout, TextMeasurement lm) = compositor.TextCache.GetMeasuredLayout(
+                    label, "Space Grotesk", labelSize, tileW * 0.5f, labelSize * 2f,
+                    Vortice.DirectWrite.FontWeight.SemiBold, wordWrapping: Vortice.DirectWrite.WordWrapping.NoWrap);
+                var pillRect = new Vortice.Mathematics.Rect(8f, 8f, lm.WidthDip + 12f, lm.HeightDip + 5f);
+                using var pillBg = labelDc.CreateSolidColorBrush(new Vortice.Mathematics.Color4(0.02f, 0.02f, 0.04f, 0.72f));
+                using var lblFg = labelDc.CreateSolidColorBrush(new Vortice.Mathematics.Color4(0.86f, 0.89f, 0.96f, 0.88f));
+                labelDc.FillRoundedRectangle(new Vortice.Direct2D1.RoundedRectangle { Rect = pillRect, RadiusX = 4f, RadiusY = 4f }, pillBg);
+                labelDc.DrawTextLayout(new System.Numerics.Vector2(14f, 10f), lblLayout, lblFg);
+            }
+            finally
+            {
+                labelDc.EndDraw();
+                labelDc.Target = null;
+            }
+
             tileTarget.CopyBgraPixels(tileBuf);
 
             int r = i / cols;

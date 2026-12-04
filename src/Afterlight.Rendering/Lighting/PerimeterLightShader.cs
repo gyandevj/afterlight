@@ -348,6 +348,15 @@ internal sealed class PerimeterLightShader : IDisposable
             return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
         }
 
+        // Smooth interior distance to screen perimeter (eliminates 45-degree corner miter creases)
+        float smoothInwardDist(float2 p, float2 halfSize, float cornerR) {
+            float dx = max(0.0, halfSize.x - abs(p.x));
+            float dy = max(0.0, halfSize.y - abs(p.y));
+            float k = max(cornerR * 2.6, 14.0);
+            float h = clamp(0.5 + 0.5 * (dy - dx) / k, 0.0, 1.0);
+            return max(0.0, lerp(dy, dx, h) - k * h * (1.0 - h));
+        }
+
         float mapSmoothAngleU(float2 p, float2 halfSize) {
             float2 normP = p / max(halfSize, 1.0);
             float ang = atan2(normP.y, normP.x); // [-PI, PI], smooth everywhere (zero diagonal creases)
@@ -373,8 +382,7 @@ internal sealed class PerimeterLightShader : IDisposable
             float2 p = pos.xy - 0.5 * res;
             float2 halfSize = 0.5 * res;
 
-            float sd = sdRoundBox(p, halfSize, cornerR);
-            float inward = max(0.0, -sd);
+            float inward = smoothInwardDist(p, halfSize, cornerR);
 
             float totalP = 2.0 * (res.x + res.y - 4.0 * cornerR) + TWO_PI * cornerR;
             float uArc = mapSmoothAngleU(p, halfSize);
@@ -389,31 +397,31 @@ internal sealed class PerimeterLightShader : IDisposable
             float drop = uDropBuild.y;
             float intensity = uDropBuild.z;
             float thick = max(0.35, uDropBuild.w);
-            float depth = uMotion.w;
 
-            // Arc-length lobe modulation
+            // Selective asymmetric orbiting lobes leaving ~40-50% of the perimeter pure #000000 (matching Lumn/Verci ref)
             float lobeSum = 0.0;
             int K = (mode == 2) ? 1 : (int)clamp(uMotion.y, 1.0, 6.0);
             float speedP = uMotion.x * totalP;
-            float sigmaS = uMotion.z * totalP;
+            float sigmaS = uMotion.z * totalP * 0.58;
 
             if (mode == 3 || mode == 4) {
-                // Breathe or Static
-                float breathe = (mode == 3) ? (0.68 + 0.32 * sin(t * 1.4)) : 0.88;
-                lobeSum = breathe * (0.85 + 0.15 * sin(TWO_PI * 2.0 * uArc + t * 0.4));
+                float breathe = (mode == 3) ? (0.58 + 0.36 * sin(t * 1.4)) : 0.85;
+                float selective = smoothstep(0.15, 0.92, 0.5 + 0.5 * sin(TWO_PI * 2.0 * uArc + t * 0.35));
+                lobeSum = breathe * selective;
             } else {
+                // Asymmetric phase offsets so lobes cluster organically with clean dark breathing troughs
                 for (int k = 0; k < K; k++) {
                     float kf = (float)k;
-                    float s0 = (kf / (float)K) * totalP;
+                    float jitter = 0.08 * sin(kf * 3.17 + 0.7);
+                    float s0 = frac((kf / (float)K) + jitter) * totalP;
                     float sk = fmod(s0 + speedP * t, totalP);
                     if (sk < 0.0) sk += totalP;
                     float d = abs(s - sk);
                     float wrapD = min(d, totalP - d);
 
-                    float localSigma = sigmaS * (1.0 + 0.18 * sin(kf * 2.17));
+                    float localSigma = sigmaS * (0.85 + 0.30 * sin(kf * 2.17));
                     float g;
                     if (mode == 2) {
-                        // Chase comet with directional tail
                         float signedD = s - sk;
                         if (signedD > 0.5 * totalP) signedD -= totalP;
                         if (signedD < -0.5 * totalP) signedD += totalP;
@@ -423,62 +431,65 @@ internal sealed class PerimeterLightShader : IDisposable
                         g = exp(-(wrapD * wrapD) / (2.0 * localSigma * localSigma));
                     }
 
-                    float harm = 1.0 + 0.25 * sin(TWO_PI * 3.0 * uArc + kf * 1.7 + t * 0.35)
-                                     + 0.12 * sin(TWO_PI * 7.0 * uArc + kf * 2.9 - t * 0.55);
-                    float amp = (1.0 + 0.15 * cos(kf * 1.3 + t * 0.5));
-                    lobeSum += amp * g * max(0.25, harm);
+                    // Alternate lobe weights so 1-2 lobes dominate while opposite edges rest dark
+                    float amp = (0.45 + 0.55 * (0.5 + 0.5 * cos(kf * 1.9 + t * 0.38)));
+                    float harm = 1.0 + 0.20 * sin(TWO_PI * 3.0 * uArc + kf * 1.7 + t * 0.35);
+                    lobeSum += amp * g * max(0.35, harm);
                 }
-                lobeSum = clamp(lobeSum, 0.0, 2.2);
+                // Carve crisp obsidian troughs between lobes (zero constant floor)
+                lobeSum = smoothstep(0.18, 1.15, lobeSum) * (1.0 + 0.35 * drop);
             }
 
-            // Music Sync / Pulse + beat kick + drop shockwave sweep
-            float pulseBoost = (mode == 1) ? (0.75 + 0.65 * bass + 0.45 * beat) : (1.0 + 0.28 * beat);
+            // Section & audio energy envelope (quiet calm intro/breakdown -> bold chorus/drop surge)
+            float energyScale = clamp(0.42 + 0.58 * clamp(bass * 0.85 + mid * 0.35, 0.0, 1.0), 0.38, 1.05);
+            float pulseBoost = (mode == 1) ? (0.72 + 0.65 * bass + 0.45 * beat) : (energyScale * (1.0 + 0.26 * beat));
+
             float shockwave = 0.0;
             if (drop > 0.02) {
                 float waveU = frac(t * 1.65);
                 float wd = abs(uArc - waveU);
                 wd = min(wd, 1.0 - wd);
-                shockwave = drop * 1.35 * exp(-(wd * wd) / (2.0 * 0.045 * 0.045));
+                shockwave = drop * 1.45 * exp(-(wd * wd) / (2.0 * 0.055 * 0.055));
             }
 
-            float dropAmp = 1.0 + 1.2 * drop;
-            float env = (0.015 + 0.985 * pow(lobeSum, 1.35) + shockwave) * pulseBoost * dropAmp * intensity;
+            float dropAmp = 1.0 + 1.35 * drop;
+            float env = (pow(lobeSum, 1.25) + shockwave) * pulseBoost * dropAmp * intensity;
 
-            // Shimmer: fbm along arc length +/- 6% (higher on highs)
-            float shimmer = 1.0 + (0.06 + 0.06 * high) * (fbm1D(uArc * 28.0 + t * 0.75) * 2.0 - 1.0);
+            // Subtle shimmer along arc length
+            float shimmer = 1.0 + (0.05 + 0.05 * high) * (fbm1D(uArc * 28.0 + t * 0.75) * 2.0 - 1.0);
             env *= shimmer;
 
-            // Corner flares (+25% intensity + soft anamorphic streak)
-            float2 cornerDist = abs(p) - (halfSize - cornerR * 1.2);
-            float cornerProx = smoothstep(cornerR * 3.0, 0.0, length(max(cornerDist, 0.0)));
-            env *= (1.0 + 0.25 * cornerProx);
+            // Gentle corner glow wrap (+18% at corners, smooth radial distance)
+            float2 cornerDist = abs(p) - (halfSize - cornerR * 1.1);
+            float cornerProx = smoothstep(cornerR * 2.8, 0.0, length(max(cornerDist, 0.0)));
+            env *= (1.0 + 0.18 * cornerProx);
 
-            // 4 additive glow layers with hard outer reach cutoff so screen center stays pure #000000
-            float coreW = max(1.0, 2.0 * thick);
-            float nearW = max(5.0, 12.0 * thick);
-            float farW = max(18.0, depth * 0.24);
-            float maxReach = max(72.0, depth * (0.72 + 0.45 * drop));
+            // Resolution-proportional sleek rim lighting (leaves >90% of interior pure obsidian #000000)
+            float resScale = min(res.x, res.y) / 1080.0;
+            float glowScale = clamp(uModeFlags.z, 0.2, 2.2);
+            float coreW    = max(0.80, 2.0 * thick * resScale);
+            float nearW    = max(2.8, 13.5 * thick * resScale * glowScale);
+            float farW     = max(8.0, 44.0 * thick * resScale * glowScale * (1.0 + 0.65 * drop));
+            float maxReach = max(22.0, 96.0 * thick * resScale * glowScale * (1.0 + 0.75 * drop));
             float reachMask = smoothstep(maxReach, 0.0, inward);
 
-            float gCore = exp(-inward / coreW) * 1.55;
-            float gNear = exp(-inward / nearW) * 0.48 * reachMask;
-            float gFar  = exp(-inward / farW)  * 0.12 * reachMask * reachMask;
-            float gHaze = (mode == 5 ? 0.015 : 0.004) * exp(-inward / maxReach) * reachMask * reachMask;
+            float gCore = exp(-inward / coreW) * 1.45;
+            float gNear = exp(-inward / nearW) * 0.42 * reachMask;
+            float gFar  = exp(-inward / farW)  * 0.10 * reachMask * reachMask;
+            float gHaze = (mode == 5 ? 0.012 : 0.003) * exp(-inward / maxReach) * reachMask * reachMask;
 
             float totalGlow = (gCore + gNear + gFar + gHaze) * env;
 
             float hueDrift = t * 0.045 + mid * 0.08;
             float3 palCol = samplePalette(uArc + hueDrift);
-            // Convert sRGB palette to linear before additive tone-map
             float3 linCol = pow(max(palCol, 0.0), 2.2);
             float3 accum = linCol * totalGlow;
-            // White-hot core tint only at very high intensity
-            accum += float3(1.0, 0.98, 0.96) * (gCore * env * 0.22);
+            accum += float3(1.0, 0.97, 0.94) * (gCore * env * 0.24);
 
             float3 mapped = acesLite(accum);
             float3 srgb = pow(saturate(mapped), 1.0 / 2.2);
 
-            // Interleaved gradient noise dither (+/- 0.5 / 255) to prevent 8-bit banding
+            // Interleaved gradient noise dither (+/- 0.5 / 255) to eliminate 8-bit banding
             float ign = frac(52.9829189 * frac(dot(pos.xy + uModeFlags.w, float2(0.06711056, 0.00583715))));
             srgb = saturate(srgb + (ign - 0.5) / 255.0);
 
