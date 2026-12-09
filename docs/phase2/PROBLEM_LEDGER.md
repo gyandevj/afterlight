@@ -18,8 +18,8 @@
 | P-11 | Emojis not real color; needs Fluent 3D / Color emoji / Cute vector + 150+ lexicon | verified | `docs/phase2/qa/visual/contact-after.png`, `RichIconRenderer.cs`, `IconDictionary.cs` | `IconDictionary_Lexicon_200PlusCases_StopwordsAndUnicodeEmoji`, `RichIconRenderer_AllThreeStyles_RenderNonEmptyPixels` |
 | P-12 | Fisheye lacks dramatic variable sizing and steep perspective compression | verified | `docs/phase2/qa/fisheye/contact-after.png`, `critique-4.md` (9.13 avg / 8.8 min) | `Fisheye_OpticalFalloff_HeroToBodyRatioAtLeast6To1_AndSectionContrast` (Stage 3C) |
 | P-13 | Codestyle / Codestyle Visual repetitive and small | verified | `docs/phase2/qa/codestyle/contact-after.png` (9.27/9.0), `codestyle-visual/contact-after.png` (9.13/9.0), `critique-4.md` | `Stage3CStyleTests` (Stage 3C) |
-| P-14 | Branches needs 6 mystical themes + particles | reproduced | `docs/phase2/qa/branches/contact-before.png` | Theme/particle tests & QA (Stage 3D) |
-| P-15 | Ship and Web feel robotic | reproduced | `docs/phase2/qa/ship/contact-before.png`, `web/contact-before.png` | Layout archetype / Web variation tests (Stage 3D) |
+| P-14 | Branches needs 6 mystical themes + particles | verified | `docs/phase2/qa/branches/contact-after.png`, `critique-4.md` (9.00/8.6), `Stage3DStyleTests` | Theme/particle tests & QA (Stage 3D) |
+| P-15 | Ship and Web feel robotic | verified | `docs/phase2/qa/ship/contact-after.png` (`critique-2.md` 9.00/8.6), `web/contact-after.png` (`critique-3.md` 9.03/8.8), `Stage3DStyleTests` | Layout archetype / Web variation tests (Stage 3D) |
 | P-16 | New flagship: Action Crime Thriller (10× effort, multi-layer, drop-reactive) | open | Not yet implemented | S10 shot rotation + FlashLimiter + QA (Stage 4A) |
 | P-17 | Native Design needs Z-depth, refined colors, payment sheet, game cards, 1–2 map pins; remove standalone Map/Notifications | reproduced | `docs/phase2/qa/native-design/contact-before.png`, `native-design-map/`, `native-design-notifications/` | Roster migration + S11/S12 QA (Stage 4B) |
 | P-18 | New "Mixed" adaptive style | open | Not yet implemented | Mixed transition/dwell/coverage tests (Stage 4C) |
