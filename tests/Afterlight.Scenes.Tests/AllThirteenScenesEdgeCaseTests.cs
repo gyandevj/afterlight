@@ -192,7 +192,7 @@ public sealed class AllThirteenScenesEdgeCaseTests : IClassFixture<GpuSceneTestF
     public void SceneRegistry_DiscoversAllThirteenStyles_AndProducesDistinctiveStills()
     {
         StyleId[] expected = Enum.GetValues<StyleId>();
-        Assert.True(expected.Length >= 13, $"Expected at least 13 styles, got {expected.Length}.");
+        Assert.True(expected.Length >= 12, $"Expected at least 12 styles, got {expected.Length}.");
         Assert.Equal(expected.Length, _fx.Registry.All.Count);
 
         LyricDocument demo = DemoFixture.CreateDemoDocument();
@@ -207,9 +207,7 @@ public sealed class AllThirteenScenesEdgeCaseTests : IClassFixture<GpuSceneTestF
             Assert.False(string.IsNullOrWhiteSpace(renderer.Description));
 
             bool expectedCurated = styleId is StyleId.NativeDesign
-                or StyleId.NativeDesignMoney
-                or StyleId.NativeDesignMap
-                or StyleId.NativeDesignNotifications;
+                or StyleId.NativeDesignMoney;
             Assert.Equal(expectedCurated, renderer.PreservesCuratedPalette);
 
             FrameAnalysis still = _fx.RenderAndAnalyze720p(renderer, demo, timeSeconds: 10.8, PalettePreset.MidnightEmber, StageLayerMode.LyricsOnly);

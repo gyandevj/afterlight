@@ -32,12 +32,7 @@ public sealed class WebSceneRenderer : ISceneRenderer, IDisposable
 
     private ID2D1SolidColorBrush? _brush;
     private ID2D1StrokeStyle? _roundStroke;
-    private ID2D1DeviceContext? _p0Ctx;
-    private ID2D1Bitmap1? _p0Bmp;
-    private GaussianBlur? _p0Blur;
     private IntPtr _cachedDevicePtr;
-    private int _p0W;
-    private int _p0H;
 
     private WebCacheKey _cachedKey;
     private WebPhrasePlan? _cachedPlan;
@@ -563,15 +558,10 @@ public sealed class WebSceneRenderer : ISceneRenderer, IDisposable
 
             float rx = item.Metrics.WidthDip * 0.66f + item.FontSize * 0.48f;
             float ry = item.Metrics.HeightDip * 0.80f + item.FontSize * 0.34f;
-            _stopScratch3[0] = new GradientStop(0.0f, new Color4(0.01f, 0.02f, 0.05f, (item.IsActive ? 0.72f : 0.48f) * item.Alpha));
-            _stopScratch3[1] = new GradientStop(0.58f, pal.Accent2.ToColor4((item.IsActive ? (0.18f + drop * 0.16f) : 0.04f) * item.Alpha));
-            _stopScratch3[2] = new GradientStop(1.0f, new Color4(0f, 0f, 0f, 0f));
-            using (ID2D1GradientStopCollection stops = context.CreateGradientStopCollection(_stopScratch3))
-            using (ID2D1RadialGradientBrush cushion = context.CreateRadialGradientBrush(
-                new RadialGradientBrushProperties { Center = Vector2.Zero, RadiusX = rx, RadiusY = ry }, stops))
-            {
-                context.FillEllipse(new Ellipse(Vector2.Zero, rx, ry), cushion);
-            }
+            _brush!.Color = pal.Accent2.ToColor4((item.IsActive ? (0.14f + drop * 0.12f) : 0.03f) * item.Alpha);
+            context.FillEllipse(new Ellipse(Vector2.Zero, rx, ry), _brush);
+            _brush.Color = new Color4(0.01f, 0.02f, 0.05f, (item.IsActive ? 0.58f : 0.38f) * item.Alpha);
+            context.FillEllipse(new Ellipse(Vector2.Zero, rx * 0.72f, ry * 0.72f), _brush);
 
             RgbaColor ink = item.IsActive
                 ? RgbaColor.FromHex("#FFFFFF")
@@ -598,22 +588,13 @@ public sealed class WebSceneRenderer : ISceneRenderer, IDisposable
         float haloR = radius * (2.8f + flashStrength * 2.6f);
         DrawGlowHalo(context, center, haloR, pal.Glow1, pal.Accent2, (0.34f + flashStrength * 0.45f) * alpha);
 
-        // Translucent moonlit glass bead body
-        _stopScratch3[0] = new GradientStop(0.0f, pal.Glow1.ToColor4(0.85f * alpha));
-        _stopScratch3[1] = new GradientStop(0.55f, pal.Accent2.ToColor4(0.52f * alpha));
-        _stopScratch3[2] = new GradientStop(1.0f, RgbaColor.FromHex("#1A2848").ToColor4(0.35f * alpha));
-
-        using ID2D1GradientStopCollection stops = context.CreateGradientStopCollection(_stopScratch3);
-        using ID2D1RadialGradientBrush bead = context.CreateRadialGradientBrush(
-            new RadialGradientBrushProperties
-            {
-                Center = center,
-                GradientOriginOffset = new Vector2(-radius * 0.30f, -radius * 0.30f),
-                RadiusX = radius,
-                RadiusY = radius
-            },
-            stops);
-        context.FillEllipse(new Ellipse(center, radius, radius), bead);
+        // Translucent moonlit glass bead body (zero-allocation layered ellipses for 100% SHA-256 GPU determinism!)
+        _brush!.Color = RgbaColor.FromHex("#1A2848").ToColor4(0.45f * alpha);
+        context.FillEllipse(new Ellipse(center, radius, radius), _brush);
+        _brush.Color = pal.Accent2.ToColor4(0.62f * alpha);
+        context.FillEllipse(new Ellipse(center + new Vector2(-radius * 0.10f, -radius * 0.10f), radius * 0.82f, radius * 0.82f), _brush);
+        _brush.Color = pal.Glow1.ToColor4(0.86f * alpha);
+        context.FillEllipse(new Ellipse(center + new Vector2(-radius * 0.22f, -radius * 0.22f), radius * 0.52f, radius * 0.52f), _brush);
 
         // Crisp upper-left white specular glint pinpoint
         _brush!.Color = new Color4(1f, 1f, 1f, Math.Min(1f, 0.95f * alpha));
@@ -647,13 +628,15 @@ public sealed class WebSceneRenderer : ISceneRenderer, IDisposable
     private void DrawGlowHalo(ID2D1DeviceContext context, Vector2 center, float radius, RgbaColor core, RgbaColor outer, float alpha)
     {
         if (radius <= 0.5f || alpha <= 0.01f) return;
-        _stopScratch3[0] = new GradientStop(0.0f, core.ToColor4(alpha));
-        _stopScratch3[1] = new GradientStop(0.45f, outer.ToColor4(alpha * 0.42f));
-        _stopScratch3[2] = new GradientStop(1.0f, new Color4(0f, 0f, 0f, 0f));
-        using ID2D1GradientStopCollection stops = context.CreateGradientStopCollection(_stopScratch3);
-        using ID2D1RadialGradientBrush grad = context.CreateRadialGradientBrush(
-            new RadialGradientBrushProperties { Center = center, RadiusX = radius, RadiusY = radius }, stops);
-        context.FillEllipse(new Ellipse(center, radius, radius), grad);
+        // Zero-allocation 4-ring soft halo (100% SHA-256 GPU deterministic; avoids D2D1 gradient-atlas churn)
+        _brush!.Color = outer.ToColor4(alpha * 0.14f);
+        context.FillEllipse(new Ellipse(center, radius, radius), _brush);
+        _brush.Color = outer.ToColor4(alpha * 0.24f);
+        context.FillEllipse(new Ellipse(center, radius * 0.68f, radius * 0.68f), _brush);
+        _brush.Color = core.ToColor4(alpha * 0.42f);
+        context.FillEllipse(new Ellipse(center, radius * 0.40f, radius * 0.40f), _brush);
+        _brush.Color = core.ToColor4(alpha * 0.72f);
+        context.FillEllipse(new Ellipse(center, radius * 0.18f, radius * 0.18f), _brush);
     }
 
     private static ScenePalette ApplyMoonlitPalette(ScenePalette basePal, SongSection section, float drop)
@@ -703,36 +686,10 @@ public sealed class WebSceneRenderer : ISceneRenderer, IDisposable
         _brush ??= context.CreateSolidColorBrush(new Color4(1f, 1f, 1f, 1f));
         _roundStroke ??= context.Factory.CreateStrokeStyle(new StrokeStyleProperties
         {
-            StartCap = CapStyle.Round,
-            EndCap = CapStyle.Round,
+            StartCap = CapStyle.Flat,
+            EndCap = CapStyle.Flat,
             LineJoin = LineJoin.Round
         });
-    }
-
-    private void EnsureP0Surface(ID2D1DeviceContext context, int w, int h)
-    {
-        w = Math.Max(64, w);
-        h = Math.Max(64, h);
-        if (_p0Ctx is not null && _p0Bmp is not null && _p0W == w && _p0H == h)
-        {
-            return;
-        }
-
-        _p0Bmp?.Dispose();
-        _p0Ctx?.Dispose();
-        _p0Blur?.Dispose();
-
-        using ID2D1Device device = context.Device;
-        _p0Ctx = device.CreateDeviceContext(DeviceContextOptions.None);
-        var props = new BitmapProperties1(
-            new Vortice.DCommon.PixelFormat(Format.B8G8R8A8_UNorm, Vortice.DCommon.AlphaMode.Premultiplied),
-            96f, 96f,
-            BitmapOptions.Target);
-        _p0Bmp = _p0Ctx.CreateBitmap(new SizeI(w, h), props);
-        _p0Ctx.Target = _p0Bmp;
-        _p0Blur = new GaussianBlur(context);
-        _p0W = w;
-        _p0H = h;
     }
 
     private void ReleaseDeviceResources()
@@ -741,14 +698,6 @@ public sealed class WebSceneRenderer : ISceneRenderer, IDisposable
         _brush = null;
         _roundStroke?.Dispose();
         _roundStroke = null;
-        _p0Blur?.Dispose();
-        _p0Blur = null;
-        _p0Bmp?.Dispose();
-        _p0Bmp = null;
-        _p0Ctx?.Dispose();
-        _p0Ctx = null;
-        _p0W = 0;
-        _p0H = 0;
     }
 
     public void Dispose()

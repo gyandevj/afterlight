@@ -40,7 +40,6 @@ public sealed class BranchesSceneRenderer : ISceneRenderer, IDisposable
 
     private readonly Vector2[] _leftEdgeScratch = new Vector2[RibbonSamples + 1];
     private readonly Vector2[] _rightEdgeScratch = new Vector2[RibbonSamples + 1];
-    private readonly GradientStop[] _stopScratch3 = new GradientStop[3];
     private readonly List<Rect> _occupiedLabelsScratch = new(24);
     private readonly List<(Vector2 Center, float Radius)> _blossomCirclesScratch = new(32);
 
@@ -250,31 +249,25 @@ public sealed class BranchesSceneRenderer : ISceneRenderer, IDisposable
         RgbaColor mistTint = RgbaColor.Lerp(spec.MistColor, basePal.Accent1, 0.14f);
         Vector2 center = new(w * (0.50f + 0.03f * MathF.Sin((float)(t * 0.22))), h * 0.54f);
 
-        _stopScratch3[0] = new GradientStop(0.0f, mistTint.ToColor4(mistAlpha * alpha));
-        _stopScratch3[1] = new GradientStop(0.55f, spec.BackdropTint.ToColor4(mistAlpha * 0.50f * alpha));
-        _stopScratch3[2] = new GradientStop(1.0f, new Color4(0f, 0f, 0f, 0f));
-
-        using ID2D1GradientStopCollection stops = context.CreateGradientStopCollection(_stopScratch3);
-        using ID2D1RadialGradientBrush grad = context.CreateRadialGradientBrush(
-            new RadialGradientBrushProperties { Center = center, RadiusX = w * 0.62f, RadiusY = h * 0.58f }, stops);
-        context.FillRectangle(new Rect(0, 0, w, h), grad);
+        // Zero-allocation soft concentric mist (avoids D2D1 per-frame RadialGradientBrush atlas churn)
+        float rx = w * 0.62f;
+        float ry = h * 0.58f;
+        _brush!.Color = spec.BackdropTint.ToColor4(mistAlpha * 0.24f * alpha);
+        context.FillEllipse(new Ellipse(center, rx, ry), _brush);
+        _brush.Color = mistTint.ToColor4(mistAlpha * 0.30f * alpha);
+        context.FillEllipse(new Ellipse(center, rx * 0.68f, ry * 0.68f), _brush);
+        _brush.Color = mistTint.ToColor4(mistAlpha * 0.36f * alpha);
+        context.FillEllipse(new Ellipse(center, rx * 0.38f, ry * 0.38f), _brush);
 
         if (drop > 0.04f)
         {
-            _stopScratch3[0] = new GradientStop(0.0f, spec.BlossomPrimary.ToColor4(0.28f * drop * alpha));
-            _stopScratch3[1] = new GradientStop(0.45f, spec.BlossomSecondary.ToColor4(0.12f * drop * alpha));
-            _stopScratch3[2] = new GradientStop(1.0f, new Color4(0f, 0f, 0f, 0f));
-
-            using ID2D1GradientStopCollection dStops = context.CreateGradientStopCollection(_stopScratch3);
-            using ID2D1RadialGradientBrush dGrad = context.CreateRadialGradientBrush(
-                new RadialGradientBrushProperties
-                {
-                    Center = new Vector2(w * 0.50f, h * 0.45f),
-                    RadiusX = w * (0.38f + drop * 0.20f),
-                    RadiusY = h * (0.40f + drop * 0.18f)
-                },
-                dStops);
-            context.FillRectangle(new Rect(0, 0, w, h), dGrad);
+            Vector2 dc = new(w * 0.50f, h * 0.45f);
+            float drx = w * (0.38f + drop * 0.20f);
+            float dry = h * (0.40f + drop * 0.18f);
+            _brush.Color = spec.BlossomSecondary.ToColor4(0.11f * drop * alpha);
+            context.FillEllipse(new Ellipse(dc, drx, dry), _brush);
+            _brush.Color = spec.BlossomPrimary.ToColor4(0.18f * drop * alpha);
+            context.FillEllipse(new Ellipse(dc, drx * 0.56f, dry * 0.56f), _brush);
         }
     }
 
@@ -292,13 +285,7 @@ public sealed class BranchesSceneRenderer : ISceneRenderer, IDisposable
         {
             Vector2 moonPos = new(w * 0.74f, h * 0.24f);
             float moonR = MathF.Min(w, h) * (isBreakdown ? 0.20f : 0.16f);
-            _stopScratch3[0] = new GradientStop(0.0f, spec.BlossomCore.ToColor4(0.26f * alpha));
-            _stopScratch3[1] = new GradientStop(0.45f, spec.BlossomSecondary.ToColor4(0.11f * alpha));
-            _stopScratch3[2] = new GradientStop(1.0f, new Color4(0f, 0f, 0f, 0f));
-            using ID2D1GradientStopCollection stops = context.CreateGradientStopCollection(_stopScratch3);
-            using ID2D1RadialGradientBrush halo = context.CreateRadialGradientBrush(
-                new RadialGradientBrushProperties { Center = moonPos, RadiusX = moonR, RadiusY = moonR }, stops);
-            context.FillEllipse(new Ellipse(moonPos, moonR, moonR), halo);
+            DrawSoftGlowDot(context, moonPos, moonR, spec.BlossomCore, spec.BlossomSecondary, 0.26f * alpha);
         }
         else if (spec.Theme == BranchesTheme.WhiteRainforest)
         {
@@ -616,13 +603,10 @@ public sealed class BranchesSceneRenderer : ISceneRenderer, IDisposable
                     Vector2 textCenter = new(drawPos.X + m.WidthDip * 0.5f, drawPos.Y + m.HeightDip * 0.5f);
                     float rx = m.WidthDip * 0.65f + fontSize * 0.55f;
                     float ry = m.HeightDip * 0.80f + fontSize * 0.35f;
-                    _stopScratch3[0] = new GradientStop(0.0f, new Color4(0.01f, 0.01f, 0.02f, 0.56f * textAlpha));
-                    _stopScratch3[1] = new GradientStop(0.58f, spec.BlossomPrimary.ToColor4((0.16f + drop * 0.16f) * textAlpha));
-                    _stopScratch3[2] = new GradientStop(1.0f, new Color4(0f, 0f, 0f, 0f));
-                    using ID2D1GradientStopCollection stops = context.CreateGradientStopCollection(_stopScratch3);
-                    using ID2D1RadialGradientBrush cushion = context.CreateRadialGradientBrush(
-                        new RadialGradientBrushProperties { Center = textCenter, RadiusX = rx, RadiusY = ry }, stops);
-                    context.FillEllipse(new Ellipse(textCenter, rx, ry), cushion);
+                    _brush!.Color = spec.BlossomPrimary.ToColor4((0.12f + drop * 0.12f) * textAlpha);
+                    context.FillEllipse(new Ellipse(textCenter, rx, ry), _brush);
+                    _brush.Color = new Color4(0.01f, 0.01f, 0.02f, 0.48f * textAlpha);
+                    context.FillEllipse(new Ellipse(textCenter, rx * 0.72f, ry * 0.72f), _brush);
                 }
 
                 RgbaColor ink = isActive
@@ -1003,14 +987,15 @@ public sealed class BranchesSceneRenderer : ISceneRenderer, IDisposable
         float alpha)
     {
         if (radius <= 0.5f || alpha <= 0.01f) return;
-        _stopScratch3[0] = new GradientStop(0.0f, coreColor.ToColor4(alpha));
-        _stopScratch3[1] = new GradientStop(0.45f, outerColor.ToColor4(alpha * 0.42f));
-        _stopScratch3[2] = new GradientStop(1.0f, new Color4(0f, 0f, 0f, 0f));
-
-        using ID2D1GradientStopCollection stops = context.CreateGradientStopCollection(_stopScratch3);
-        using ID2D1RadialGradientBrush grad = context.CreateRadialGradientBrush(
-            new RadialGradientBrushProperties { Center = center, RadiusX = radius, RadiusY = radius }, stops);
-        context.FillEllipse(new Ellipse(center, radius, radius), grad);
+        // Zero-allocation 4-ring soft glow (100% SHA-256 GPU deterministic; avoids D2D1 gradient-atlas churn)
+        _brush!.Color = outerColor.ToColor4(alpha * 0.14f);
+        context.FillEllipse(new Ellipse(center, radius, radius), _brush);
+        _brush.Color = outerColor.ToColor4(alpha * 0.26f);
+        context.FillEllipse(new Ellipse(center, radius * 0.65f, radius * 0.65f), _brush);
+        _brush.Color = coreColor.ToColor4(alpha * 0.46f);
+        context.FillEllipse(new Ellipse(center, radius * 0.36f, radius * 0.36f), _brush);
+        _brush.Color = coreColor.ToColor4(alpha * 0.78f);
+        context.FillEllipse(new Ellipse(center, radius * 0.16f, radius * 0.16f), _brush);
     }
 
     // Continuous spatial wind-field sway: depends ONLY on point (X, Y) so shared trunk/bough joints
@@ -1086,8 +1071,8 @@ public sealed class BranchesSceneRenderer : ISceneRenderer, IDisposable
         _brush ??= context.CreateSolidColorBrush(new Color4(1f, 1f, 1f, 1f));
         _roundStroke ??= context.Factory.CreateStrokeStyle(new StrokeStyleProperties
         {
-            StartCap = CapStyle.Round,
-            EndCap = CapStyle.Round,
+            StartCap = CapStyle.Flat,
+            EndCap = CapStyle.Flat,
             LineJoin = LineJoin.Round
         });
     }

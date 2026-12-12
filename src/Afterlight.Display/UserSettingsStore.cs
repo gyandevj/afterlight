@@ -22,7 +22,7 @@ public sealed record SavedDisplayRouting(
 /// </summary>
 public sealed class AfterlightUserSettings
 {
-    public int SchemaVersion { get; set; } = 1;
+    public int SchemaVersion { get; set; } = StyleIdMigration.CurrentSettingsSchemaVersion;
 
     public StyleId SelectedStyle { get; set; } = StyleId.Constellation;
 
@@ -68,7 +68,12 @@ public sealed class AfterlightUserSettings
 
     public void NormalizeAfterDeserialize()
     {
-        PinnedStyles ??= [StyleId.Constellation, StyleId.NativeDesign];
+        SchemaVersion = Math.Max(SchemaVersion, StyleIdMigration.CurrentSettingsSchemaVersion);
+        if (!Enum.IsDefined(SelectedStyle))
+        {
+            SelectedStyle = StyleId.NativeDesign;
+        }
+        PinnedStyles = StyleIdMigration.DeduplicatePinnedStyles(PinnedStyles);
         PalettePresetName = string.IsNullOrWhiteSpace(PalettePresetName) ? "MidnightEmber" : PalettePresetName.Trim();
         FontFamilyName = string.IsNullOrWhiteSpace(FontFamilyName) ? "Segoe UI Variable" : FontFamilyName.Trim();
         TextSizeScale = float.IsFinite(TextSizeScale) ? Math.Clamp(TextSizeScale, 0.5f, 2.5f) : 1.0f;
@@ -117,7 +122,7 @@ public sealed class UserSettingsStore
         PropertyNameCaseInsensitive = true,
         AllowTrailingCommas = true,
         ReadCommentHandling = JsonCommentHandling.Skip,
-        Converters = { new JsonStringEnumConverter() }
+        Converters = { new StyleIdMigrationJsonConverter(), new JsonStringEnumConverter() }
     };
 
     private readonly object _ioGate = new();

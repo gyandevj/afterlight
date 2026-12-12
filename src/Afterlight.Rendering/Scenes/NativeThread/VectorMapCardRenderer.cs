@@ -263,7 +263,23 @@ internal static class VectorMapCardRenderer
 
         if (item.AttachmentKind == AttachmentKind.LocationMap)
         {
-            DrawVectorLocationMapHeader(context, item, headerRect, scale, timeSeconds, reducedMotion);
+            uint mapSeed = (uint)(item.Attachment?.RouteSeed ?? 415) ^ (uint)(item.SourceLineIndex * 977);
+            string placeName = item.Attachment?.PlaceCaption ?? "Pinned Location";
+            float elapsed = (float)Math.Max(0.0, timeSeconds - item.StartSeconds);
+            float zoomP = Math.Clamp(elapsed / 2.2f, 0f, 1f);
+            ProceduralMapRenderer.DrawProcedural25DMap(
+                context,
+                textCache,
+                headerRect,
+                mapSeed,
+                placeName,
+                zoomProgress: zoomP,
+                pinDropElapsedSec: elapsed,
+                timeSeconds: timeSeconds,
+                scale: scale,
+                alpha: 1.0f,
+                showEtaChip: true,
+                reducedMotion: reducedMotion);
         }
         else
         {

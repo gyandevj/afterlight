@@ -94,7 +94,12 @@ public sealed class SceneRegistry
             return true;
         }
 
-        // Friendly aliases for CLI ergonomics
+        // Friendly aliases and Stage 4B legacy roster migration (NativeDesignMap / NativeDesignNotifications -> NativeDesign)
+        if (StyleIdMigration.TryMigrateStyleName(nameOrSlug, out StyleId migratedId, out bool wasMigrated) && wasMigrated)
+        {
+            return _byId.TryGetValue(migratedId, out renderer!);
+        }
+
         if (normalized is "nativethread" or "messagethread" or "thread" or "messages")
         {
             return _byId.TryGetValue(StyleId.NativeDesign, out renderer!);
@@ -128,6 +133,11 @@ public sealed class SceneRegistry
         if (string.IsNullOrWhiteSpace(value))
         {
             return false;
+        }
+
+        if (StyleIdMigration.TryMigrateStyleName(value, out styleId, out _))
+        {
+            return true;
         }
 
         string normalized = NormalizeToken(value);

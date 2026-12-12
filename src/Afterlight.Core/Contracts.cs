@@ -15,9 +15,7 @@ public enum StyleId
     Constellation,
     ActionCrimeThriller,
     NativeDesign,
-    NativeDesignMoney,
-    NativeDesignMap,
-    NativeDesignNotifications
+    NativeDesignMoney
 }
 
 public enum SpeakerRole
@@ -289,6 +287,7 @@ public sealed record PalettePreset(
         return styleHint switch
         {
             StyleId.NativeDesign => VioletThread,
+            StyleId.NativeDesignMoney => AlbumCoolTeal,
             _ => MidnightEmber
         };
     }
