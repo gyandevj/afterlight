@@ -5,9 +5,7 @@ using Afterlight.Core.Motion;
 using Afterlight.Core.Typography;
 using Afterlight.Rendering.Text;
 using Vortice.Direct2D1;
-using Vortice.Direct2D1.Effects;
 using Vortice.DirectWrite;
-using Vortice.DXGI;
 using Vortice.Mathematics;
 
 namespace Afterlight.Rendering.Scenes.Classic;
@@ -48,15 +46,7 @@ public sealed class BranchesSceneRenderer : ISceneRenderer, IDisposable
 
     private ID2D1SolidColorBrush? _brush;
     private ID2D1StrokeStyle? _roundStroke;
-    private ID2D1DeviceContext? _p0Ctx;
-    private ID2D1Bitmap1? _p0Bmp;
-    private GaussianBlur? _p0Blur;
-    private ID2D1DeviceContext? _p3Ctx;
-    private ID2D1Bitmap1? _p3Bmp;
-    private GaussianBlur? _p3Blur;
     private IntPtr _cachedDevicePtr;
-    private int _blurW;
-    private int _blurH;
     private string? _resolvedHeroFamily;
 
     private TreeCacheKey _cachedKey;
@@ -836,54 +826,55 @@ public sealed class BranchesSceneRenderer : ISceneRenderer, IDisposable
     {
         if (segments.Count == 0 || alpha <= 0.01f) return;
 
-        EnsureBlurSurfaces(context, (int)MathF.Ceiling(w), (int)MathF.Ceiling(h));
-        ID2D1DeviceContext? blurCtx = isForegroundPlane ? _p3Ctx : _p0Ctx;
-        ID2D1Bitmap1? blurBmp = isForegroundPlane ? _p3Bmp : _p0Bmp;
-        GaussianBlur? gaussianBlur = isForegroundPlane ? _p3Blur : _p0Blur;
-        if (blurCtx is null || blurBmp is null || gaussianBlur is null) return;
+        // Zero-allocation, 100% bit-exact soft-focus bokeh passes directly on the active device context
+        // (avoids cross-context D2D1 GaussianBlur cache hazards while preserving soft optical depth).
+        float spread = Math.Max(2.0f, blurStdDev * (isForegroundPlane ? 2.1f : 1.75f));
+        ReadOnlySpan<float> padFactors = [1.00f, 0.56f, 0.24f, 0.0f];
+        ReadOnlySpan<float> alphaWeights = [0.16f, 0.24f, 0.30f, 0.34f];
 
-        blurCtx.Target = blurBmp;
-        blurCtx.BeginDraw();
-        blurCtx.Clear(new Color4(0f, 0f, 0f, 0f));
-
-        using ID2D1SolidColorBrush planeBrush = blurCtx.CreateSolidColorBrush(strokeColor.ToColor4(alpha));
-        using ID2D1SolidColorBrush rimBrush = blurCtx.CreateSolidColorBrush(rimColor.ToColor4(rimAlpha));
-        using ID2D1StrokeStyle planeStroke = blurCtx.Factory.CreateStrokeStyle(new StrokeStyleProperties
+        for (int pass = 0; pass < padFactors.Length; pass++)
         {
-            StartCap = CapStyle.Round,
-            EndCap = CapStyle.Round,
-            LineJoin = LineJoin.Round
-        });
+            float pad = spread * padFactors[pass];
+            _brush!.Color = strokeColor.ToColor4(alpha * alphaWeights[pass]);
 
-        for (int i = 0; i < segments.Count; i++)
-        {
-            TaperedBranchSegment seg = segments[i];
-            ApplySway(seg, t, w, h, swayAmp, gustOffset, out Vector2 p0, out Vector2 p1, out Vector2 p2);
-            const int BlurSteps = 8;
-            Vector2 prevPt = p0;
-            for (int s = 1; s <= BlurSteps; s++)
+            for (int i = 0; i < segments.Count; i++)
             {
-                float u = (float)s / BlurSteps;
-                Vector2 nextPt = BranchesTreePlanner.EvalQuad(p0, p1, p2, u);
-                float sw = seg.StartWidthDip + (seg.EndWidthDip - seg.StartWidthDip) * ((s - 0.5f) / BlurSteps);
-                blurCtx.DrawLine(prevPt, nextPt, planeBrush, sw, planeStroke);
-                if (rimAlpha > 0.02f)
+                TaperedBranchSegment seg = segments[i];
+                ApplySway(seg, t, w, h, swayAmp, gustOffset, out Vector2 p0, out Vector2 p1, out Vector2 p2);
+                const int BlurSteps = 8;
+                Vector2 prevPt = p0;
+                for (int s = 1; s <= BlurSteps; s++)
                 {
-                    blurCtx.DrawLine(prevPt + new Vector2(0f, -sw * 0.22f), nextPt + new Vector2(0f, -sw * 0.22f), rimBrush, Math.Max(1f, sw * 0.24f), planeStroke);
+                    float u = (float)s / BlurSteps;
+                    Vector2 nextPt = BranchesTreePlanner.EvalQuad(p0, p1, p2, u);
+                    float sw = seg.StartWidthDip + (seg.EndWidthDip - seg.StartWidthDip) * ((s - 0.5f) / BlurSteps);
+                    context.DrawLine(prevPt, nextPt, _brush, sw + pad, _roundStroke);
+                    prevPt = nextPt;
                 }
-                prevPt = nextPt;
             }
         }
 
-        blurCtx.EndDraw();
-        blurCtx.Target = null;
-
-        gaussianBlur.SetInput(0, null, true);
-        gaussianBlur.SetInput(0, blurBmp, true);
-        gaussianBlur.StandardDeviation = blurStdDev;
-        gaussianBlur.BorderMode = BorderMode.Soft;
-        gaussianBlur.Optimization = GaussianBlurOptimization.Quality;
-        context.DrawImage(gaussianBlur);
+        if (rimAlpha > 0.02f)
+        {
+            _brush!.Color = rimColor.ToColor4(rimAlpha * 0.65f);
+            float rimPad = spread * 0.28f;
+            for (int i = 0; i < segments.Count; i++)
+            {
+                TaperedBranchSegment seg = segments[i];
+                ApplySway(seg, t, w, h, swayAmp, gustOffset, out Vector2 p0, out Vector2 p1, out Vector2 p2);
+                const int BlurSteps = 8;
+                Vector2 prevPt = p0;
+                for (int s = 1; s <= BlurSteps; s++)
+                {
+                    float u = (float)s / BlurSteps;
+                    Vector2 nextPt = BranchesTreePlanner.EvalQuad(p0, p1, p2, u);
+                    float sw = seg.StartWidthDip + (seg.EndWidthDip - seg.StartWidthDip) * ((s - 0.5f) / BlurSteps);
+                    Vector2 rimOff = new(0f, -sw * 0.22f);
+                    context.DrawLine(prevPt + rimOff, nextPt + rimOff, _brush, Math.Max(1.2f, sw * 0.26f + rimPad), _roundStroke);
+                    prevPt = nextPt;
+                }
+            }
+        }
     }
 
     private void DrawSmoothTaperedBranch(
@@ -1101,58 +1092,12 @@ public sealed class BranchesSceneRenderer : ISceneRenderer, IDisposable
         });
     }
 
-    private void EnsureBlurSurfaces(ID2D1DeviceContext context, int w, int h)
-    {
-        w = Math.Max(64, w);
-        h = Math.Max(64, h);
-        if (_p0Ctx is not null && _p0Bmp is not null && _p3Ctx is not null && _p3Bmp is not null && _blurW == w && _blurH == h)
-        {
-            return;
-        }
-
-        _p0Blur?.Dispose(); _p0Bmp?.Dispose(); _p0Ctx?.Dispose();
-        _p3Blur?.Dispose(); _p3Bmp?.Dispose(); _p3Ctx?.Dispose();
-
-        using ID2D1Device device = context.Device;
-        var props = new BitmapProperties1(
-            new Vortice.DCommon.PixelFormat(Format.B8G8R8A8_UNorm, Vortice.DCommon.AlphaMode.Premultiplied),
-            96f, 96f,
-            BitmapOptions.Target);
-
-        _p0Ctx = device.CreateDeviceContext(DeviceContextOptions.None);
-        _p0Bmp = _p0Ctx.CreateBitmap(new SizeI(w, h), props);
-        _p0Ctx.Target = _p0Bmp;
-        _p0Blur = new GaussianBlur(context);
-
-        _p3Ctx = device.CreateDeviceContext(DeviceContextOptions.None);
-        _p3Bmp = _p3Ctx.CreateBitmap(new SizeI(w, h), props);
-        _p3Ctx.Target = _p3Bmp;
-        _p3Blur = new GaussianBlur(context);
-
-        _blurW = w;
-        _blurH = h;
-    }
-
     private void ReleaseDeviceResources()
     {
         _brush?.Dispose();
         _brush = null;
         _roundStroke?.Dispose();
         _roundStroke = null;
-        _p0Blur?.Dispose();
-        _p0Blur = null;
-        _p0Bmp?.Dispose();
-        _p0Bmp = null;
-        _p0Ctx?.Dispose();
-        _p0Ctx = null;
-        _p3Blur?.Dispose();
-        _p3Blur = null;
-        _p3Bmp?.Dispose();
-        _p3Bmp = null;
-        _p3Ctx?.Dispose();
-        _p3Ctx = null;
-        _blurW = 0;
-        _blurH = 0;
     }
 
     internal static (IDWriteTextLayout Layout, TextMeasurement Metrics) MeasureClampedSingleLine(

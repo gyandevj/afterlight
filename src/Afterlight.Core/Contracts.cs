@@ -13,6 +13,7 @@ public enum StyleId
     Branches,
     Web,
     Constellation,
+    ActionCrimeThriller,
     NativeDesign,
     NativeDesignMoney,
     NativeDesignMap,

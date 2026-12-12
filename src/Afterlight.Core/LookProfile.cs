@@ -62,6 +62,8 @@ public sealed record LookProfile(
             ShadowColor: RgbaColor.FromHex("#05070D"), ShadowAmount: 0.25f, HighlightColor: RgbaColor.FromHex("#F2F6FF"), HighlightAmount: 0.16f),
         StyleId.Constellation => new(0.55f, 0.90f, 0.035f, RgbaColor.FromHex("#FF9CB8"), 0.22f, 0.025f, 1.1f, 24f, 0.35f, 0.75f, 0.6f,
             ShadowColor: RgbaColor.FromHex("#070812"), ShadowAmount: 0.25f, HighlightColor: RgbaColor.FromHex("#FFE6F0"), HighlightAmount: 0.18f),
+        StyleId.ActionCrimeThriller => new(0.70f, 0.90f, 0.032f, RgbaColor.FromHex("#FF2A2A"), 0.25f, 0.050f, 1.25f, 24f, 0.45f, 0.70f, 1.4f,
+            ShadowColor: RgbaColor.FromHex("#000000"), ShadowAmount: 0.25f, HighlightColor: RgbaColor.FromHex("#F0EBDD"), HighlightAmount: 0.16f),
         StyleId.NativeDesign or StyleId.NativeDesignMoney => Clean,
         _ => new(0.58f, 0.72f, 0.028f, RgbaColor.FromHex("#FF9CB8"), 0.14f, 0.024f, 1.1f, 24f, 0.28f, 0.75f, 0.4f,
             ShadowColor: RgbaColor.FromHex("#06070D"), ShadowAmount: 0.20f, HighlightColor: RgbaColor.FromHex("#F5F6FF"), HighlightAmount: 0.14f)

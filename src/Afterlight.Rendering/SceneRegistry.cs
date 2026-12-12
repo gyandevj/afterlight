@@ -99,6 +99,10 @@ public sealed class SceneRegistry
         {
             return _byId.TryGetValue(StyleId.NativeDesign, out renderer!);
         }
+        if (normalized is "thriller" or "actionthriller" or "crimethriller" or "crime" or "s10")
+        {
+            return _byId.TryGetValue(StyleId.ActionCrimeThriller, out renderer!);
+        }
 
         foreach (ISceneRenderer candidate in _ordered)
         {
@@ -130,6 +134,11 @@ public sealed class SceneRegistry
         if (normalized is "nativethread" or "messagethread" or "thread" or "messages")
         {
             styleId = StyleId.NativeDesign;
+            return true;
+        }
+        if (normalized is "thriller" or "actionthriller" or "crimethriller" or "crime" or "s10")
+        {
+            styleId = StyleId.ActionCrimeThriller;
             return true;
         }
 
