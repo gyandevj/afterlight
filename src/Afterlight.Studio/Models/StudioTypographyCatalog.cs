@@ -170,6 +170,9 @@ public static class StudioTypographyCatalog
         new(StyleId.NativeDesignMoney, "Native Design Money", "Native Design",
             "Emerald-accented dark payment feed with Space Grotesk tabular running total, depth-stacked rows, green checkmarks, and chorus payment sheet.",
             PreservesCuratedPalette: true, ThumbnailSampleTimeSeconds: 26.0, ThumbnailPalettePreset: "Teal"),
+        new(StyleId.Mixed, "Mixed", "Adaptive",
+            "Song-seeded multi-style director choreographing Constellation, Codestyle, Web, Fisheye, Visual, and Native Design with seamless transitions and LookProfile morphing.",
+            PreservesCuratedPalette: false, ThumbnailSampleTimeSeconds: 45.2, ThumbnailPalettePreset: "MidnightEmber"),
     ];
 
     public static StyleCatalogMetadata GetMetadata(StyleId id) =>

@@ -15,7 +15,8 @@ public enum StyleId
     Constellation,
     ActionCrimeThriller,
     NativeDesign,
-    NativeDesignMoney
+    NativeDesignMoney,
+    Mixed
 }
 
 public enum SpeakerRole

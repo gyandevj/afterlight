@@ -192,7 +192,7 @@ public sealed class AllThirteenScenesEdgeCaseTests : IClassFixture<GpuSceneTestF
     public void SceneRegistry_DiscoversAllThirteenStyles_AndProducesDistinctiveStills()
     {
         StyleId[] expected = Enum.GetValues<StyleId>();
-        Assert.True(expected.Length >= 12, $"Expected at least 12 styles, got {expected.Length}.");
+        Assert.Equal(13, expected.Length);
         Assert.Equal(expected.Length, _fx.Registry.All.Count);
 
         LyricDocument demo = DemoFixture.CreateDemoDocument();

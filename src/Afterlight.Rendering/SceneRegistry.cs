@@ -108,6 +108,10 @@ public sealed class SceneRegistry
         {
             return _byId.TryGetValue(StyleId.ActionCrimeThriller, out renderer!);
         }
+        if (normalized is "mixed" or "adaptive" or "multistyle" or "s13")
+        {
+            return _byId.TryGetValue(StyleId.Mixed, out renderer!);
+        }
 
         foreach (ISceneRenderer candidate in _ordered)
         {

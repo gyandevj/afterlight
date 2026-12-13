@@ -49,6 +49,12 @@ public static class StyleIdMigration
             return true;
         }
 
+        if (normalized is "mixed" or "adaptive" or "multistyle" or "s13")
+        {
+            migrated = StyleId.Mixed;
+            return true;
+        }
+
         foreach (StyleId candidate in Enum.GetValues<StyleId>())
         {
             if (Normalize(candidate.ToString()) == normalized)
@@ -73,8 +79,8 @@ public static class StyleIdMigration
             return true;
         }
 
-        // Legacy Phase 1 ordinals 12/13 (or 11/12 before ActionCrimeThriller) for removed Map/Notifications
-        if (rawOrdinal is 12 or 13)
+        // Legacy Phase 1 / pre-4B out-of-range ordinals (13, 14) for removed Map/Notifications
+        if (rawOrdinal is 13 or 14)
         {
             migrated = StyleId.NativeDesign;
             wasMigrated = true;

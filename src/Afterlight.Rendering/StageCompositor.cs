@@ -79,7 +79,9 @@ public sealed class StageCompositor : IDisposable
             if (layerMode != StageLayerMode.LightOnly && sceneRenderer is not null)
             {
                 context.Transform = System.Numerics.Matrix3x2.Identity;
-                LookProfile? look = state.ActiveLook ?? sceneRenderer.DefaultLookProfile;
+                LookProfile? look = state.ActiveLook
+                    ?? (sceneRenderer is IDynamicLookSceneRenderer dynamicLook ? dynamicLook.ResolveLookProfile(in state) : null)
+                    ?? sceneRenderer.DefaultLookProfile;
                 bool hasVisibleLyrics = state.Document.Lines.Count > 0 &&
                                         state.Document.Precision is not (TimingPrecision.None or TimingPrecision.Instrumental);
 
@@ -121,7 +123,13 @@ public sealed class StageCompositor : IDisposable
                 PerimeterLightOptions effectiveLight = lightOptions.Thickness <= 0f
                     ? PerimeterLightOptions.Standard
                     : lightOptions;
-                _perimeterLight.Render(_gpu, context, in state, in effectiveLight);
+                PalettePreset? dynamicPerimeter = sceneRenderer is IDynamicLookSceneRenderer dynPerimeter
+                    ? dynPerimeter.ResolvePerimeterPalette(in state)
+                    : null;
+                SceneFrameState perimeterState = dynamicPerimeter is not null
+                    ? state with { Palette = dynamicPerimeter }
+                    : state;
+                _perimeterLight.Render(_gpu, context, in perimeterState, in effectiveLight);
             }
         }
         finally

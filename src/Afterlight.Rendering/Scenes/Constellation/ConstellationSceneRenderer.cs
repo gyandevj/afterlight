@@ -159,7 +159,7 @@ public sealed class ConstellationSceneRenderer : ISceneRenderer, IDisposable
             IDWriteTextLayout smallLayout = textCache.GetOrCreateLayout(
                 node.Text, "Inter Tight", node.SmallFontSizeDip, w * 0.4f, h * 0.1f,
                 FontWeight.Medium, wordWrapping: WordWrapping.NoWrap);
-            _brush.Color = new Color4(pal.Ink.R, pal.Ink.G, pal.Ink.B, 0.56f * phraseAlpha);
+            _brush.Color = new Color4(pal.Ink.R, pal.Ink.G, pal.Ink.B, 0.76f * phraseAlpha);
             context.DrawTextLayout(node.SmallTopLeftDip, smallLayout, _brush, DrawTextOptions.EnableColorFont);
         }
 

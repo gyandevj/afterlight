@@ -70,7 +70,7 @@ public sealed class Stage4BSettingsMigrationTests
             {
               "schemaVersion": 1,
               "selectedStyle": "NativeDesignNotifications",
-              "pinnedStyles": [12, 13, "Ship"]
+              "pinnedStyles": [13, 14, "Ship"]
             }
             """;
             File.WriteAllText(Path.Combine(tempRoot, "settings.json"), legacyJson);

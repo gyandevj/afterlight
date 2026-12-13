@@ -100,9 +100,9 @@ public static class ConstellationPhrasePlanner
                     bool isHero = tiers[i] == TypeTier.T4_Hero;
                     bool isSustained = (w.EndSeconds - w.StartSeconds) > 0.95;
 
-                    float heroFrac = isHero ? 0.165f : (tiers[i] == TypeTier.T3_Large ? 0.105f : 0.082f);
-                    float heroSize = Math.Clamp(heightDip * heroFrac * textSizeScale, 26f, heightDip * 0.21f);
-                    float smallSize = Math.Clamp(heightDip * 0.0195f * textSizeScale, 11f, 24f);
+                    float heroFrac = isHero ? 0.175f : (tiers[i] == TypeTier.T3_Large ? 0.138f : 0.112f);
+                    float heroSize = Math.Clamp(heightDip * heroFrac * textSizeScale, 32f, heightDip * 0.22f);
+                    float smallSize = Math.Clamp(heightDip * 0.0245f * textSizeScale, 13f, 28f);
 
                     string heroFont = isSustained ? "Instrument Serif" : "Inter Tight";
                     IDWriteTextLayout heroLayout = textCache.GetOrCreateLayout(

@@ -69,9 +69,11 @@ public sealed class VisualSceneRenderer : ISceneRenderer, IDisposable
 
         TypeTier[] tiers = WordImportanceScorer.AssignPhraseTiers(lyricWords, state.AudioEnvelope, state.IsDropActive);
 
-        // Resolve per-word icon (phrase window -> literal Unicode emoji -> single word)
+        // Resolve per-word icon (phrase window -> literal Unicode emoji -> single word),
+        // skipping consecutive duplicate semantic icons so adjacent words don't repeat identical suns/stars.
         var icons = new (SemanticIconKind Kind, string? LiteralEmoji)[phrase.Words.Count];
         SemanticIconKind primaryIcon = SemanticIconKind.None;
+        SemanticIconKind prevMatchedKind = SemanticIconKind.None;
         for (int i = 0; i < phrase.Words.Count; i++)
         {
             SemanticIconKind kind = SemanticIconKind.None;
@@ -89,6 +91,16 @@ public sealed class VisualSceneRenderer : ISceneRenderer, IDisposable
             {
                 kind = wordKind;
             }
+
+            if (literal is null && kind != SemanticIconKind.None && kind == prevMatchedKind)
+            {
+                kind = SemanticIconKind.None;
+            }
+            else if (kind != SemanticIconKind.None)
+            {
+                prevMatchedKind = kind;
+            }
+
             icons[i] = (kind, literal);
             if (primaryIcon == SemanticIconKind.None && kind != SemanticIconKind.None) primaryIcon = kind;
         }
@@ -114,19 +126,20 @@ public sealed class VisualSceneRenderer : ISceneRenderer, IDisposable
         _washBrush.Opacity = 0.09f * phrase.PhraseFadeAlpha;
         context.FillEllipse(new Ellipse(new Vector2(w * 0.5f, h * 0.5f), washRadius, washRadius), _washBrush);
 
-        // P1: subtle off-center ambient Fluent 3D icon (never obscuring center lyrics)
+        // P1: subtle outer-corner ambient Fluent 3D icon (never overlapping center lyric rows)
         if (primaryIcon != SemanticIconKind.None)
         {
-            Vector2 p1Center = (phrase.LineIndex % 2 == 0) ? new Vector2(w * 0.80f, h * 0.25f) : new Vector2(w * 0.20f, h * 0.75f);
+            Vector2 p1Center = (phrase.LineIndex % 2 == 0) ? new Vector2(w * 0.89f, h * 0.19f) : new Vector2(w * 0.11f, h * 0.81f);
             _iconRenderer.DrawIcon(context, textCache, WicFactory, primaryIcon, null, IconStyle,
-                p1Center, h * 0.24f, 0.07f * phrase.PhraseFadeAlpha,
+                p1Center, h * 0.19f, 0.055f * phrase.PhraseFadeAlpha,
                 rotationRadians: 0.08f * MathF.Sin((float)state.TimeSeconds * 0.6f));
         }
 
         // P2: Pack words into centered rows (2-4 per row, or 1-word hero with icon above)
         double t = state.TimeSeconds;
         Color4 ink = new(pal.Ink.R, pal.Ink.G, pal.Ink.B, phrase.PhraseFadeAlpha);
-        Color4 ghost = new(pal.Ink.R, pal.Ink.G, pal.Ink.B, 0.42f * phrase.PhraseFadeAlpha);
+        // Unsung words stay clearly legible (>= 4.5:1 grayscale contrast) while still stepping back cleanly behind active ink
+        Color4 ghost = new(pal.Ink.R, pal.Ink.G, pal.Ink.B, 0.92f * phrase.PhraseFadeAlpha);
         Color4 accent = new(pal.Accent1.R, pal.Accent1.G, pal.Accent1.B, phrase.PhraseFadeAlpha);
 
         if (phrase.Words.Count == 1)
@@ -183,7 +196,7 @@ public sealed class VisualSceneRenderer : ISceneRenderer, IDisposable
                     wordWrapping: WordWrapping.NoWrap);
                 widths[k] = TextLayoutCache.Measure(lay).WidthDip;
                 bool hasIc = icons[idx].Kind != SemanticIconKind.None || icons[idx].LiteralEmoji is not null;
-                if (hasIc) widths[k] += fontSizes[k] * 1.02f;
+                if (hasIc) widths[k] += fontSizes[k] * 1.30f;
                 totalRowW += widths[k];
             }
             totalRowW += gap * Math.Max(0, countInRow - 1);
@@ -196,13 +209,17 @@ public sealed class VisualSceneRenderer : ISceneRenderer, IDisposable
                 float slotW = widths[k] * rowScale;
                 float fSize = fontSizes[k] * rowScale;
                 bool hasIc = icons[idx].Kind != SemanticIconKind.None || icons[idx].LiteralEmoji is not null;
-                float icSize = hasIc ? fSize * 0.92f : 0f;
+                float icSize = hasIc ? fSize * 0.86f : 0f;
+                float icSlotW = hasIc ? fSize * 1.30f : 0f;
                 bool iconLeads = (r % 2 == 1);
 
-                WordChoreographyState cs = KineticWordChoreographer.Evaluate(t, phrase.Words[idx].StartSeconds, phrase.Words[idx].EndSeconds);
+                WordChoreographyState rawCs = KineticWordChoreographer.Evaluate(t, phrase.Words[idx].StartSeconds, phrase.Words[idx].EndSeconds);
+                WordChoreographyState cs = rawCs.Phase is WordChoreographyPhase.Future or WordChoreographyPhase.PreRoll
+                    ? rawCs with { Opacity = MathF.Max(rawCs.Opacity, 0.58f) }
+                    : rawCs;
                 Color4 wordInk = tiers[idx] == TypeTier.T4_Hero ? accent : ink;
 
-                float textCenterX = cursorX + (hasIc && iconLeads ? icSize * 1.05f : 0f) + (slotW - icSize * 1.05f) * 0.5f;
+                float textCenterX = cursorX + (hasIc && iconLeads ? icSlotW : 0f) + (slotW - icSlotW) * 0.5f;
                 _choreographer.DrawWord(context, textCache, phrase.Words[idx].Text, fonts[k], fSize, textCenterX, rowY, w * 0.84f, in cs, wordInk, ghost);
 
                 if (hasIc)
@@ -210,9 +227,9 @@ public sealed class VisualSceneRenderer : ISceneRenderer, IDisposable
                     float pop = t >= phrase.Words[idx].StartSeconds
                         ? (0.4f + 0.6f * MotionMath.EvaluateSpring((float)(t - phrase.Words[idx].StartSeconds), SpringPreset.Bouncy))
                         : 0.85f;
-                    float icAlpha = t >= phrase.Words[idx].StartSeconds ? cs.Opacity * phrase.PhraseFadeAlpha : 0.26f * phrase.PhraseFadeAlpha;
+                    float icAlpha = t >= phrase.Words[idx].StartSeconds ? cs.Opacity * phrase.PhraseFadeAlpha : 0.42f * phrase.PhraseFadeAlpha;
                     float bob = 2.0f * MathF.Sin((float)t * 3.2f + idx * 1.3f);
-                    float icX = iconLeads ? (cursorX + icSize * 0.5f) : (cursorX + slotW - icSize * 0.5f);
+                    float icX = iconLeads ? (cursorX + icSize * 0.52f) : (cursorX + slotW - icSize * 0.52f);
                     _iconRenderer.DrawIcon(context, textCache, WicFactory, icons[idx].Kind, icons[idx].LiteralEmoji, IconStyle,
                         new Vector2(icX, rowY + bob), icSize * pop, icAlpha,
                         rotationRadians: (idx % 2 == 0 ? 1f : -1f) * 0.08f * (1f - Math.Clamp(pop, 0f, 1f)));
