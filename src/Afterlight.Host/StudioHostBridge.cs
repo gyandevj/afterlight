@@ -89,6 +89,16 @@ public sealed class StudioHostBridge : IDisposable
                 _studioVm.OpenPopover = StudioPopoverKind.About;
             });
 
+        _appHost.TrayService.CustomFlyoutRequested += (_, pt) =>
+            RunOnUi(() =>
+            {
+                if (_isShuttingDown || _disposed) return;
+                var flyout = new TrayFlyoutWindow(_studioVm, ReopenAndFocusStudio, RequestFullApplicationShutdown);
+                flyout.PositionNearScreenPoint(pt.ScreenX, pt.ScreenY);
+                flyout.Show();
+                flyout.Activate();
+            });
+
         // 3. Idle Stage <-> AlbumPlayerWindow coordination
         _appHost.IdleStage.IdleStageEntered += (_, _) =>
             RunOnUi(() =>

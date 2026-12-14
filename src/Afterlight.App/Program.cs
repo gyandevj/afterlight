@@ -112,6 +112,33 @@ public static class Program
                 return 0;
             }
 
+            if (HasFlag(args, "--gallery"))
+            {
+                string? outPath = GetOption(args, "--out");
+                if (!string.IsNullOrWhiteSpace(outPath))
+                {
+                    double dpi = ParseDouble(GetOption(args, "--dpi-scale"), 1.0);
+                    FrameworkElement root = Afterlight.Studio.Views.ComponentGalleryWindow.BuildGalleryRoot();
+                    StudioScreenshotCapture.CaptureElementToPng(root, 1280, 860, outPath, dpi);
+                    Console.WriteLine($"Captured Component Gallery PNG: {Path.GetFullPath(outPath)}");
+                    return 0;
+                }
+
+                var wpfApp = Application.Current ?? new Application();
+                var gallery = new Afterlight.Studio.Views.ComponentGalleryWindow();
+                wpfApp.Run(gallery);
+                return 0;
+            }
+
+            if (HasFlag(args, "--capture-studio-qa"))
+            {
+                string outDir = GetOption(args, "--out") ?? Path.Combine(Environment.CurrentDirectory, "docs", "phase2", "qa", "studio");
+                StudioScreenshotCapture.CaptureStage5AQaSuite(outDir);
+                CaptureFullscreenHudStill(Path.Combine(outDir, "fullscreen-hud.png"));
+                Console.WriteLine($"Captured Stage 5A Studio QA suite to: {Path.GetFullPath(outDir)}");
+                return 0;
+            }
+
             if (HasFlag(args, "--smoke-stage"))
             {
                 return ExecuteLiveStage(args);
@@ -850,6 +877,73 @@ public static class Program
         }
 
         return uint.TryParse(span, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint u) ? u : fallback;
+    }
+
+    private static void CaptureFullscreenHudStill(string outputPngPath)
+    {
+        using var gpu = new GpuRenderDevice();
+        using var compositor = new StageCompositor(gpu);
+        var registry = new SceneRegistry();
+        ISceneRenderer scene = registry.GetRequired(StyleId.Constellation);
+        LyricDocument doc = DemoFixtureV2.CreateDocument();
+        const double t = 66.0;
+        AudioFrameMetrics audio = DemoFixtureV2.EvaluateAudioMetrics(t);
+
+        SceneFrameState state = new(
+            Document: doc,
+            TimeSeconds: t,
+            IsPaused: false,
+            WidthDip: 1920f,
+            HeightDip: 1080f,
+            DpiScale: 1f,
+            TextSizeScale: 1f,
+            FontFamilyName: "Inter",
+            Palette: PalettePreset.MidnightEmber,
+            ReducedMotion: false,
+            DeterministicSeed: DemoFixture.DefaultDeterministicSeed,
+            AudioEnvelope: audio.Envelope,
+            AudioTransient: audio.Transient,
+            Bass: audio.Bass,
+            Mid: audio.Mid,
+            High: audio.High,
+            Rms: audio.Rms,
+            Beat: audio.Beat,
+            BuildAmount: audio.BuildAmount,
+            DropIntensity: audio.DropIntensity,
+            IsDropActive: audio.IsDropActive,
+            Section: audio.Section,
+            SectionProgress: audio.SectionProgress);
+
+        using var target = new OffscreenRenderTarget(gpu, 1920, 1080, 1f);
+        compositor.RenderFrame(target.TargetBitmap, scene, in state, StageLayerMode.Together, StageBackgroundMode.OpaqueStage, PerimeterLightOptions.Standard);
+
+        // Draw exact Direct2D Fullscreen HUD bar + one-time Esc hint on the same D2D surface!
+        var ctx = gpu.D2DContext;
+        ctx.Target = target.TargetBitmap;
+        ctx.SetDpi(96f, 96f);
+        ctx.Transform = System.Numerics.Matrix3x2.Identity;
+        ctx.BeginDraw();
+        try
+        {
+            Span<Vortice.Mathematics.Rect> rects = stackalloc Vortice.Mathematics.Rect[4];
+            DirectCompositionOutputSurface.DrawImmersiveHudBar(
+                ctx, gpu.WriteFactory, compositor.TextCache, in state,
+                hudFade: 1.0f, escHintAlpha: 0.95f, activeStyleName: "Constellation", lightOn: true, rects);
+        }
+        finally
+        {
+            ctx.EndDraw();
+            ctx.Target = null;
+        }
+
+        byte[] bgra = new byte[1920 * 1080 * 4];
+        target.CopyBgraPixels(bgra);
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outputPngPath))!);
+        var bmp = BitmapSource.Create(1920, 1080, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null, bgra, 1920 * 4);
+        var enc = new PngBitmapEncoder();
+        enc.Frames.Add(BitmapFrame.Create(bmp));
+        using var fs = new FileStream(Path.GetFullPath(outputPngPath), FileMode.Create, FileAccess.Write, FileShare.Read);
+        enc.Save(fs);
     }
 
     private static void PrintHelp()

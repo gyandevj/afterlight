@@ -17,6 +17,28 @@ public sealed record SavedDisplayRouting(
     bool EdgeLightEnabled);
 
 /// <summary>
+/// Named user Look preset persisted in <see cref="AfterlightUserSettings.SavedLooks"/>
+/// capturing style + typography + color + perimeter lighting settings (Bible U4 Looks tab).
+/// </summary>
+public sealed record SavedLookPreset(
+    string Id,
+    string Name,
+    StyleId Style,
+    float TextSizeScale = 1.0f,
+    float HeroScale = 1.0f,
+    string FontFamilyName = "Inter",
+    string PalettePresetName = "MidnightEmber",
+    string LightPreset = "Album",
+    string LightMode = "Orbit",
+    bool EnableRotation = true,
+    float SecondsPerRevolution = 12.0f,
+    int RotationDirection = 1,
+    int Lobes = 4,
+    float DropEmphasis = 1.0f,
+    float BuildResponse = 1.0f,
+    bool ReduceFlashing = false);
+
+/// <summary>
 /// Shareable per-Windows-user settings model persisted strictly under <c>%LOCALAPPDATA%\Afterlight\</c>.
 /// Contains zero hardcoded paths inside the portable app distribution directory.
 /// </summary>
@@ -43,6 +65,10 @@ public sealed class AfterlightUserSettings
     public bool StartMinimizedInTray { get; set; }
 
     public bool? ReducedMotionOverride { get; set; }
+
+    public bool ReduceFlashing { get; set; }
+
+    public List<SavedLookPreset> SavedLooks { get; set; } = [];
 
     /// <summary>
     /// Optional user-pinned GSMTC app identifier (e.g. Spotify). Null on first launch so any machine
@@ -99,6 +125,22 @@ public sealed class AfterlightUserSettings
         ChosenLyricCandidateIds = ChosenLyricCandidateIds is not null
             ? new Dictionary<string, string>(ChosenLyricCandidateIds, StringComparer.OrdinalIgnoreCase)
             : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        if (SavedLooks is null)
+        {
+            SavedLooks = [];
+        }
+        else
+        {
+            for (int i = 0; i < SavedLooks.Count; i++)
+            {
+                SavedLookPreset lk = SavedLooks[i];
+                if (!Enum.IsDefined(lk.Style))
+                {
+                    SavedLooks[i] = lk with { Style = StyleId.NativeDesign };
+                }
+            }
+        }
     }
 }
 

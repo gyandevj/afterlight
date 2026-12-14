@@ -1,7 +1,9 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using Afterlight.Core;
 using Afterlight.Display;
 using Afterlight.Studio.Models;
 using Afterlight.Studio.ViewModels;
@@ -119,6 +121,113 @@ public static class StudioScreenshotCapture
                 playerWin.ClosePermanently();
                 studioWin.ClosePermanently();
             }
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(tempProfileDir))
+                {
+                    Directory.Delete(tempProfileDir, recursive: true);
+                }
+            }
+            catch
+            {
+                // Ignore temp cleanup race.
+            }
+        }
+    }
+
+    /// <summary>
+    /// Captures the complete Stage 5A UI QA evidence pack (Bible Part III U1–U9):
+    /// - Component Gallery at 100% and 150% DPI
+    /// - All 6 Inspector tabs (Style, Type, Color, Light, Screens, Looks) at BOTH 1366×768 @ 100% (1366×728 work area)
+    ///   AND 1920×1080 @ 150% (1280×672 work area)
+    /// - Compact breakpoint (< 1040 DIP) with slide-over drawer closed & open
+    /// - Restyled 260 px glass Tray Flyout
+    /// </summary>
+    public static void CaptureStage5AQaSuite(string outputDirectory)
+    {
+        Directory.CreateDirectory(outputDirectory);
+        string tempProfileDir = Path.Combine(Path.GetTempPath(), $"AfterlightStage5AQa_{Guid.NewGuid():N}");
+
+        try
+        {
+            // 1. Component Gallery at 100% and 150% DPI
+            FrameworkElement gallery100 = ComponentGalleryWindow.BuildGalleryRoot();
+            CaptureElementToPng(gallery100, 1280, 860, Path.Combine(outputDirectory, "gallery-100.png"), dpiScale: 1.0);
+            FrameworkElement gallery150 = ComponentGalleryWindow.BuildGalleryRoot();
+            CaptureElementToPng(gallery150, 1280, 860, Path.Combine(outputDirectory, "gallery-150.png"), dpiScale: 1.5);
+
+            var settingsStore = new UserSettingsStore(tempProfileDir);
+            using var vm = new StudioViewModel(settingsStore: settingsStore, enableBackgroundDiscovery: false);
+            var studioWin = new StudioWindow(vm, ownsViewModel: false);
+
+            // 2. All 6 Inspector tabs at 1366x768 @ 100% (1366x728 work area) AND 1920x1080 @ 150% (1280x672 DIP)
+            (InspectorTab Tab, string Slug, StyleId Style, double SampleSec)[] tabShots =
+            [
+                (InspectorTab.Style,   "tab-style",   StyleId.Constellation,       5.90),
+                (InspectorTab.Type,    "tab-type",    StyleId.ActionCrimeThriller, 5.90),
+                (InspectorTab.Color,   "tab-color",   StyleId.Visual,              5.90),
+                (InspectorTab.Light,   "tab-light",   StyleId.Mixed,               5.90),
+                (InspectorTab.Screens, "tab-screens", StyleId.NativeDesign,        5.90),
+                (InspectorTab.Looks,   "tab-looks",   StyleId.Branches,            5.90)
+            ];
+
+            foreach (var shot in tabShots)
+            {
+                vm.PreviewedStyle = shot.Style;
+                studioWin.ActiveInspectorTab = shot.Tab;
+
+                // 1366x768 @ 100% (work area 1366x728 -> Studio 1280x700 fits cleanly inside!)
+                studioWin.Width = 1280;
+                studioWin.Height = 700;
+                studioWin.RenderDeterministicSnapshotAt(shot.SampleSec);
+                if (studioWin.Content is FrameworkElement el1366)
+                {
+                    CaptureElementToPng(el1366, 1280, 700, Path.Combine(outputDirectory, $"studio-1366x768-{shot.Slug}.png"), dpiScale: 1.0);
+                }
+
+                // 1920x1080 @ 150% (work area 1280x672 DIP)
+                studioWin.Width = 1240;
+                studioWin.Height = 660;
+                studioWin.RenderDeterministicSnapshotAt(shot.SampleSec);
+                if (studioWin.Content is FrameworkElement el150)
+                {
+                    CaptureElementToPng(el150, 1240, 660, Path.Combine(outputDirectory, $"studio-1080p150-{shot.Slug}.png"), dpiScale: 1.5);
+                }
+            }
+
+            // 3. Compact breakpoint (< 1040 DIP) drawer closed + open
+            vm.PreviewedStyle = StyleId.Constellation;
+            studioWin.ActiveInspectorTab = InspectorTab.Light;
+            studioWin.Width = 960;
+            studioWin.Height = 600;
+            studioWin.SetCompactDrawerOpen(false);
+            studioWin.RenderDeterministicSnapshotAt(5.90);
+            if (studioWin.Content is FrameworkElement elCompClosed)
+            {
+                CaptureElementToPng(elCompClosed, 960, 600, Path.Combine(outputDirectory, "studio-compact-960x600-closed.png"), dpiScale: 1.0);
+            }
+
+            studioWin.SetCompactDrawerOpen(true);
+            studioWin.RenderDeterministicSnapshotAt(5.90);
+            if (studioWin.Content is FrameworkElement elCompOpen)
+            {
+                CaptureElementToPng(elCompOpen, 960, 600, Path.Combine(outputDirectory, "studio-compact-960x600-drawer.png"), dpiScale: 1.0);
+            }
+
+            // 4. Restyled 260 px glass Tray Flyout
+            FrameworkElement flyout = TrayFlyoutWindow.BuildTrayFlyoutPanel(vm, static () => { }, static () => { }, null);
+            flyout.Measure(new Size(280, 720));
+            double fh = Math.Max(460, Math.Ceiling(flyout.DesiredSize.Height) + 16);
+            Grid flyoutBackdrop = new() { Background = StudioTheme.Bg0 };
+            flyout.HorizontalAlignment = HorizontalAlignment.Center;
+            flyout.VerticalAlignment = VerticalAlignment.Center;
+            flyoutBackdrop.Children.Add(flyout);
+            CaptureElementToPng(flyoutBackdrop, 300, fh + 24, Path.Combine(outputDirectory, "tray-flyout.png"), dpiScale: 1.5);
+
+            studioWin.ClosePermanently();
         }
         finally
         {

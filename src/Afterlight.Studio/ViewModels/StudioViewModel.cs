@@ -168,7 +168,7 @@ public sealed class DisplaySelectionRowViewModel : INotifyPropertyChanged
 /// Central ViewModel driving the Afterlight Studio window, live preview, 13-style gallery,
 /// Screen / Font / Size / Aesthetics / Lighting / Spotify / Apple Music popovers, and Album Player.
 /// </summary>
-public sealed class StudioViewModel : INotifyPropertyChanged, IDisposable
+public sealed partial class StudioViewModel : INotifyPropertyChanged, IDisposable
 {
     private readonly UserSettingsStore _settingsStore;
     private readonly DisplayRoutingController _displayRouting;
@@ -294,6 +294,8 @@ public sealed class StudioViewModel : INotifyPropertyChanged, IDisposable
         _keepScreenAwake = saved.KeepScreenAwakeWhilePlaying;
         _startMinimizedInTray = saved.StartMinimizedInTray;
         _reducedMotionOverride = saved.ReducedMotionOverride;
+        _reduceFlashing = saved.ReduceFlashing;
+        InitializeStage5AState(saved);
         _paletteCrossfader.TransitionToTrackPalette(_selectedBasePreset, 0.0, 0.05);
 
         // Start local 20s demo clock immediately so Frame 1 renders Constellation on ink black with zero delay!
@@ -1061,10 +1063,19 @@ public sealed class StudioViewModel : INotifyPropertyChanged, IDisposable
     public PerimeterLightOptions BuildLightOptions() => new(
         AnimationMode: _animationMode,
         GradientMode: _gradientMode,
-        PrimaryMixRatio: 0.60f,
+        PrimaryMixRatio: _primaryMixRatio,
         Thickness: _edgeThickness,
-        Glow: _edgeGlow,
-        NotchCompatibility: _notchCompatibility);
+        Glow: _masterLightEnabled ? _edgeGlow : 0f,
+        NotchCompatibility: _notchCompatibility,
+        EnableRotation: _enableRotation,
+        SecondsPerRevolution: _secondsPerRevolution,
+        Direction: _rotationDirection,
+        Lobes: _lobes,
+        Intensity: _masterLightEnabled ? _lightIntensity : 0f,
+        Mode: _lightMode,
+        Preset: _lightPreset,
+        DropEmphasis: _dropEmphasis,
+        BuildResponse: _buildResponse);
 
     public StudioLiveSettingsSnapshot CaptureLiveSettingsSnapshot()
     {
@@ -1089,7 +1100,8 @@ public sealed class StudioViewModel : INotifyPropertyChanged, IDisposable
             BatteryMode30Fps: _batteryMode30Fps,
             ShowStudioInTaskbar: _showStudioInTaskbar,
             ShowAlbumPlayerWindow: _showAlbumPlayerWindow,
-            EnableAudioLoopback: _enableAudioLoopback);
+            EnableAudioLoopback: _enableAudioLoopback,
+            ReduceFlashing: _reduceFlashing);
     }
 
     public (float Envelope, float Transient) SampleAudioMetrics(double timeSeconds, bool isPaused)
@@ -1417,6 +1429,8 @@ public sealed class StudioViewModel : INotifyPropertyChanged, IDisposable
         s.KeepScreenAwakeWhilePlaying = _keepScreenAwake;
         s.StartMinimizedInTray = _startMinimizedInTray;
         s.ReducedMotionOverride = _reducedMotionOverride;
+        s.ReduceFlashing = _reduceFlashing;
+        s.SavedLooks = [.. SavedLooks];
         _settingsStore.Save(s);
     }
 
