@@ -2,49 +2,39 @@
 
 status: AWAITING_USER_CONTINUE
 branch: phase2
-last_commit: feat(stage-5a): redesign Studio UI, Component Gallery, D2D Fullscreen HUD, and glass Tray flyout (parent: a19810a, pushed to origin/phase2)
-current_stage: 5B   (waiting for user "continue" after Checkpoint 5A)
-completed_stages: 0, 1, 2, 3A, 3B, 3C, 3D, 4A, 4B, 4C, 5A
+last_commit: feat(stage-5b): complete Section 3.5 verification, GPU determinism fix, screenshots, and v0.2.0 docs (parent: ea74f2a, pushed to origin/phase2)
+current_stage: 6   (waiting for user "continue" after Checkpoint 5B)
+completed_stages: 0, 1, 2, 3A, 3B, 3C, 3D, 4A, 4B, 4C, 5A, 5B
 last_updated: 2026-12-14
 
 ## What is done (details live in docs/phase2/checkpoints/)
-- Stage 0: baseline pushed to GitHub, audit written, fullscreen hang reproduced.
-- Stage 1: fullscreen fix + F11/button, low-RAM tray mode.
-- Stage 2: Demo Fixture v2, rotating perimeter light, drop detector.
-- Stage 3A (commit 02ce6b0): 14 OFL font families + BundledFontRegistry, SeedHelper, LookProfile, OklchColorEngine, WordImportanceScorer, Motion, CameraRig, QualityGovernor, KineticWordChoreographer, DepthPlaneCompositor, ParticleSystem, PostChainRenderer/StageCompositor, Scene Lab, --contact-sheet CLI. 141/141 tests passing.
-- Stage 3B (commit 2f39c8c): icon system (63 Fluent Emoji 3D PNGs, IconDictionary 180+ entries, RichIconRenderer with Fluent3D / ColorEmoji / CuteVector), StyleTransitionController (320 ms depth push), Constellation (S9), Visual (S3), Fisheye Visual (S4).
-- OpenCode handoff kit (commit 960d97e): added `.opencode/` agents/commands and `scripts/phase2/downscale.ps1`.
-- Verification blocker resolved (commit 391b054): fixed `NativeDesign` `LocationMap` hardware GPU determinism via offscreen `ID2D1Bitmap1` slot pool; 148/148 green.
-- Stage 3C (commit c34a7be): overhauled Fisheye (S2, `9.13/8.8`), Codestyle (S5, `9.27/9.0`), and Codestyle Visual (S6, `9.13/9.0`); fixed `RichIconRenderer.cs:63` + `PerimeterLightShader.cs` smooth-min corners + contact-sheet K01–K12 labels; 160/160 green.
-- Stage 3D (commit f55be0c): overhauled Branches (S7, `9.00/8.6`), Ship (S1, `9.00/8.6`), and Web (S8, `9.03/8.8`); 174/174 green.
-- Stage 4A (commit 61b16c4): built flagship Action Crime Thriller (S10, `9.25/9.1`, 5/5 perception PASS, `P-16` verified); 186/186 green.
-- Stage 4B (commit c7b17e9): extracted shared `ProceduralMapRenderer.cs`, removed standalone `NativeDesignMap` & `NativeDesignNotifications` with full `StyleIdMigration` (`UserSettingsStore` SchemaVersion=2), overhauled Native Design (S11, `9.16/8.9`, 5/5 PASS) and Native Design Money (S12, `9.18/8.9`, 5/5 PASS); `P-17` & `P-30` verified; 180/180 green.
-- Stage 4C (commit a19810a): implemented adaptive Mixed (`S13`, `9.16/9.0`, 5/5 perception PASS, `P-18` verified), completing the final canonical **13-style** roster; 196/196 green.
-- **Stage 5A (Checkpoint 5A complete — Studio UI Redesign, `P-19`, `P-38`, `P-39`, `P-40` verified):**
-  - **Tokens & Custom Controls:** Added `Themes/Tokens.xaml`, upgraded `StudioTheme.cs` (pre-rendered 160×96 `AmbientSpillCanvas`, zero live `BlurEffect`, frozen brushes, bundled `Inter`/`Instrument Serif`/`JetBrains Mono`), built full U3 custom control library (`StudioControls.cs`) and `--gallery` `ComponentGalleryWindow`.
-  - **StudioWindow & 6-Tab Inspector:** Redesigned `StudioWindow.cs` to the Part III 1280×720 DIP layout (48 px Top Bar, 16:9 live Preview Stage with 320 ms crossfade + Toast, 13 untruncated StyleCards updating round-robin at 12 fps and released on close, 340 px 6-tab glass Inspector collapsing to a smoked-glass slide-over drawer `< 1040 DIP`, 64 px Now Playing footer), wired full U4 tabs in `StudioInspectorFactory.cs`, `StudioViewModel.Stage5A.cs`, and `SavedLookPreset` persistence/JSON export-import in `UserSettingsStore.cs`.
-  - **D2D Fullscreen HUD & Glass Tray Flyout:** Upgraded `DirectCompositionOutputSurface.DrawImmersiveHudBar` (pure Direct2D glass bottom HUD bar, 2.5 s auto-hide + cursor hide + 3.0 s one-time Esc hint), built `TrayFlyoutWindow.cs` (260 px glass flyout, `↑↓Enter/Esc` navigation, pulsing status dot) wired into `SystemTrayService` & `StudioHostBridge`.
-  - **Visual QA Pack (`docs/phase2/qa/studio/`):** Captured & visually verified Component Gallery (100% & 150%), all 6 Inspector tabs at 1366×768@100% and 1920×1080@150%, compact 960×600 drawer, Tray Flyout, Direct2D Fullscreen HUD, and local 18 s 1080p walkthrough MP4 (`studio-walkthrough.mp4`). Fixed 5 visual polish items on inspection.
-  - Added `Stage5AStudioRedesignTests.cs` (4 tests).
-  - Full Release build: **0 Warning(s), 0 Error(s)**. Full test suite: **200 passed, 0 failed, 0 skipped** (`Display` 19, `Media` 14, `Integration` 14, `Scenes` 153).
-  - Checkpoint report: `docs/phase2/checkpoints/checkpoint-5a.md`.
-- Ledger verified so far: P-04, P-05, P-07, P-08, P-09, P-10, P-11, P-12, P-13, P-14, P-15, P-16, P-17, P-18, P-19, P-21, P-22, P-25, P-26, P-27, P-28, P-29, P-30, P-32, P-33, P-34, P-35, P-36, P-37, P-38, P-39, P-40, P-41, P-43.
+- Stage 0–2: baseline audit, fullscreen hang fix + F11/button + low-RAM tray (`39.9–56.3 MB`), Demo Fixture v2 (135 s), HLSL SDF orbiting perimeter light, multi-band drop detector.
+- Stage 3A–3D: 14 OFL fonts, OKLCH engine, `WordImportanceScorer`, `MotionMath`, `CameraRig`, `PostChainRenderer`, `QualityGovernor`, 63 Fluent Emoji 3D icons, Constellation (S9), Visual (S3), Fisheye Visual (S4), Fisheye (S2, `9.13/8.8`), Codestyle (S5, `9.27/9.0`), Codestyle Visual (S6, `9.13/9.0`), Branches (S7, `9.00/8.6`), Ship (S1, `9.00/8.6`), Web (S8, `9.03/8.8`).
+- Stage 4A (commit 61b16c4): flagship Action Crime Thriller (S10, `9.25/9.1`, `P-16`).
+- Stage 4B (commit c7b17e9): Native Design roster cleanup + `StyleIdMigration` (`P-30`), Native Design (S11, `9.16/8.9`, `P-17`), Native Design Money (S12, `9.18/8.9`).
+- Stage 4C (commit a19810a): Mixed adaptive choreographer (S13, `9.16/9.0`, `P-18`), completing canonical 13-style roster.
+- Stage 5A (commit ea74f2a): Lumn/Verci dark glass Studio UI (`Tokens.xaml`, `StudioControls`, `--gallery`, 6-tab Inspector + Looks persistence, 12 fps round-robin StyleCards, smoked-glass compact drawer, D2D Fullscreen auto-hide HUD, 260 px glass Tray Flyout; `P-19`, `P-38`, `P-39`, `P-40`).
+- **Stage 5B (Checkpoint 5B complete — Final Verification, `P-01`, `P-02`, `P-03`, `P-23`, `P-24`, `P-31`, `P-U01` verified):**
+  - Added `Stage5BSection35Tests.cs` (8 tests): Type tiers, 3-album OKLCH palette matrix (`WarmSunset`/`CoolTeal`/`NearMono` — updated `MixedSceneRenderer` to blend 30% live album palette), 13-style anti-monotony & 0-pixel backward-seek determinism (fixed 1-pixel D2D1 stroked-`PathGeometry` drift in `BranchesSceneRenderer`), rendered-pixel WCAG flash safety (`≤ 3/s` normal, `0/s` with `ReduceFlashing`), ±50 ms sync accuracy, and 1080p perf audit (`4.81–9.94 ms` avg across all 13 styles, recorded in `docs/phase2/perf/stage5b-perf.md`).
+  - Refreshed Stage 3B dual-res QA sheets (`constellation`, `visual`, `fisheye-visual`) and visually verified all three.
+  - Regenerated 13 showcase PNGs in `docs/screenshots/` from the live CLI and updated `README.md`, `docs/ARCHITECTURE.md`, `docs/STYLES.md`, and `docs/CHANGELOG.md`.
+  - Full Release build: **0 Warning(s), 0 Error(s)**. Full test suite (`-m:1`): **208 passed, 0 failed, 0 skipped** (`Display` 19, `Media` 14, `Scenes` 161, `Integration` 14).
+  - Checkpoint report: `docs/phase2/checkpoints/checkpoint-5b.md`.
+- Ledger verified so far: ALL items except Stage 6 items (`P-06`, `P-20`, `P-42`).
 
 ## Next action (exact)
-1. **STOP and wait for the user to say "continue"** (Checkpoint 5A gate).
-2. After "continue": begin **Stage 5B — Final Verification** (`P-01..P-03`, `P-23`, `P-31`): add/verify Section 3.5 automated tests (anti-monotony, type tiers, palette matrix across all 13 styles), refresh Stage 3B QA sheets (`constellation`, `visual`, `fisheye-visual`), verify full test suite green, regenerate `docs/screenshots/`, and update `ARCHITECTURE.md`, `STYLES.md`, `CHANGELOG.md`, and `README.md`.
+1. **STOP and wait for the user to say "continue"** (Checkpoint 5B gate).
+2. After "continue": execute **Stage 6 — Showcase & Release** (`P-42`, `P-20`, `P-06`): produce the 45 s 1080p60 showreel (`docs/showreel/afterlight-showreel.mp4`), 1280×640 social-preview PNG, 13-style gallery grid, and 3 short README clips; run `scripts/build-release.ps1` and clean-room verify `dist\Afterlight-Portable-win-x64.zip`; then **STOP at Checkpoint 6** for explicit user approval before merging `phase2 → main`, tagging `v0.2.0`, and publishing the GitHub Release.
 
 ## In-flight / WIP
 (none)
 
 ## Open issues and decisions
-- Stage 3B QA sheets (`constellation`, `visual`, `fisheye-visual`) will be refreshed in Stage 5B full-roster verification.
-- Run `dotnet test Afterlight.sln -c Release --no-build -m:1` to avoid concurrent D3D11/WPF contention between `Scenes.Tests` and `Integration.Tests` on the same GPU.
+- Live interactive Spotify desktop smoke check (on user's real speakers/monitors) recommended prior to approving final merge to `main` in Stage 6.
+- Run `dotnet test Afterlight.sln -c Release --no-build -m:1` to serialize GPU test assemblies cleanly.
 
 ## Notes for the next agent
 - Use `& "$env:USERPROFILE\.dotnet\dotnet.exe"` (PATH `dotnet` has no SDK).
-- Release builds output to `bin/x64/Release/net10.0-windows10.0.22621.0/`.
-- Always pass `--demo-v2` to `--render-frame` and `--render-video` (`--contact-sheet` enables v2 automatically, but frame/video default to v1).
-- Use `Start-Process -Wait -PassThru -NoNewWindow` when invoking `Afterlight.exe` from PowerShell (WinExe does not block by default).
-- Preserve untracked user docs in root (`OPENCODE_GUIDE.md`, `OPENCODE_KICKOFF_PROMPT.md`, `RESUME_BRIEF.md`).
-- Shared contracts are frozen (see `AGENTS.md`).
+- Use `Start-Process -Wait -PassThru -NoNewWindow` when invoking `Afterlight.exe` from PowerShell.
+- Never touch `main` or publish Release until explicit user approval after Checkpoint 6.
+- Never commit `dist/`, `*.mp4`, `*.zip`, or untracked root docs (`OPENCODE_GUIDE.md`, `OPENCODE_KICKOFF_PROMPT.md`, `RESUME_BRIEF.md`).

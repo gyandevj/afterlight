@@ -93,11 +93,17 @@ public sealed class MixedSceneRenderer : ISceneRenderer, IDynamicLookSceneRender
                 RgbaColor.Lerp(from.ohl, target.hl, t));
         }
 
+        // Blend 70% style-section signature hue with 30% live album-cover palette so Mixed BOTH
+        // shifts color worlds across styles AND adapts organically to warm/cool/mono album covers!
+        RgbaColor e1 = RgbaColor.Lerp(target.edge1, state.Palette.EdgePrimary, 0.30f);
+        RgbaColor e2 = RgbaColor.Lerp(target.edge2, state.Palette.EdgeSecondary, 0.30f);
+        RgbaColor hl = RgbaColor.Lerp(target.hl, state.Palette.Highlight, 0.30f);
+
         return state.Palette with
         {
-            EdgePrimary = target.edge1,
-            EdgeSecondary = target.edge2,
-            Highlight = target.hl
+            EdgePrimary = e1,
+            EdgeSecondary = e2,
+            Highlight = hl
         };
     }
 
@@ -549,9 +555,9 @@ public sealed class MixedSceneRenderer : ISceneRenderer, IDynamicLookSceneRender
             ? parent.Palette
             : parent.Palette with
             {
-                EdgePrimary = secColors.edge1,
-                EdgeSecondary = secColors.edge2,
-                Highlight = secColors.hl
+                EdgePrimary = RgbaColor.Lerp(secColors.edge1, parent.Palette.EdgePrimary, 0.30f),
+                EdgeSecondary = RgbaColor.Lerp(secColors.edge2, parent.Palette.EdgeSecondary, 0.30f),
+                Highlight = RgbaColor.Lerp(secColors.hl, parent.Palette.Highlight, 0.30f)
             };
 
         ScenePalette? reseededPalette = child.PreservesCuratedPalette

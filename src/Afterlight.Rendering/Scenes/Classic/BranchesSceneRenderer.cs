@@ -883,24 +883,15 @@ public sealed class BranchesSceneRenderer : ISceneRenderer, IDisposable
         _brush!.Color = bodyCol.ToColor4(alpha);
         DrawSmoothTaperedPolygon(context, p0, p1, p2, startW, endW, growth, _brush, null, false, _roundStroke!);
 
-        // Smooth continuous rim highlight along upper-normal edge
+        // Smooth continuous rim highlight along upper-normal edge (zero per-frame PathGeometry allocation & 100% GPU deterministic!)
         if (rimStrength > 0.04f)
         {
-            using ID2D1PathGeometry rimGeo = context.Factory.CreatePathGeometry();
-            using (ID2D1GeometrySink sink = rimGeo.Open())
-            {
-                sink.BeginFigure(_leftEdgeScratch[0], FigureBegin.Hollow);
-                for (int s = 1; s <= RibbonSamples; s++)
-                {
-                    sink.AddLine(_leftEdgeScratch[s]);
-                }
-                sink.EndFigure(FigureEnd.Open);
-                sink.Close();
-            }
-
             _brush.Color = barkRim.ToColor4(Math.Min(1f, alpha * rimStrength));
             float rimW = Math.Clamp(startW * 0.14f, 1.0f, 2.8f);
-            context.DrawGeometry(rimGeo, _brush, rimW, _roundStroke);
+            for (int s = 1; s <= RibbonSamples; s++)
+            {
+                context.DrawLine(_leftEdgeScratch[s - 1], _leftEdgeScratch[s], _brush, rimW);
+            }
         }
     }
 
@@ -1073,7 +1064,7 @@ public sealed class BranchesSceneRenderer : ISceneRenderer, IDisposable
         {
             StartCap = CapStyle.Flat,
             EndCap = CapStyle.Flat,
-            LineJoin = LineJoin.Round
+            LineJoin = LineJoin.Bevel
         });
     }
 

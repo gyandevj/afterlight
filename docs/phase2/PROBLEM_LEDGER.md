@@ -5,9 +5,9 @@
 
 | ID | Problem | Status | Evidence | Guarding Test |
 |---|---|---|---|---|
-| P-01 | Overall visuals/aesthetics were not good; nothing feels cinematic or premium | reproduced | `docs/phase2/qa/*/contact-before.png`, `docs/phase2/AUDIT.md` | Rubric gate (avg ≥ 9.0, min ≥ 8.5) |
-| P-02 | No variation in font sizes (no typographic hierarchy or drama) | reproduced | `docs/phase2/qa/ship/contact-before.png`, `fisheye/contact-before.png`, `visual/contact-before.png` | Type tiers automated test (§3.5) |
-| P-03 | Colors were bad (flat, garish or muddy; poor harmony and contrast) | reproduced | `docs/phase2/qa/*/contact-before.png` | Palette-matrix & OKLCH band tests (§3.5) |
+| P-01 | Overall visuals/aesthetics were not good; nothing feels cinematic or premium | verified | All 13 canonical styles passed independent dual-res Visual QA (`≥ 9.0` avg / `≥ 8.5` min, 5/5 perception PASS) in `docs/phase2/qa/*/` + `docs/screenshots/` | Full Visual QA rubric gate + `Stage5BSection35Tests` |
+| P-02 | No variation in font sizes (no typographic hierarchy or drama) | verified | `docs/phase2/qa/*/contact-after.png`, `WordImportanceScorer.cs` (`T0–T4`, ≥ 6:1 hero:body) | `Stage5BSection35Tests.Section35_TypeTiers_DemoV2SpansFourTiers_AndEveryFourPlusWordPhraseUsesAtLeastThreeTiers` |
+| P-03 | Colors were bad (flat, garish or muddy; poor harmony and contrast) | verified | `OklchColorEngine.cs`, `PostChainRenderer.cs`, 3-album matrix (`WarmSunset`/`CoolTeal`/`NearMono`) | `Stage5BSection35Tests.Section35_PaletteMatrix_ThreeAlbumFixturesAdaptSafelyWithinOklchBands_AndRenderDistinctK5Frames` |
 | P-04 | The perimeter light does not travel around the screen | verified | `docs/phase2/qa/perimeter-light/contact-light.png`, `light-45s.mp4` | `PerimeterLightMathAndShaderTests` (Stage 2D) |
 | P-05 | Codestyle repeats the same snippet over and over | verified | `docs/phase2/qa/codestyle/contact-after.png`, `CodestyleTemplatePlanner.cs` (10 deterministic templates, zero repeats) | `CodestyleTemplatePlanner_UsesAtLeastEightTemplates_NeverRepeatsConsecutively_AndIsDeterministic` |
 | P-06 | "Way too many problems" (umbrella for P-07..P-43) | open | See P-07..P-43 | Full Definition of Done (§8) |
@@ -27,15 +27,15 @@
 | P-20 | GitHub push to `https://github.com/gyandevj/afterlight.git`, clean history, verified release | in_progress | `main` pushed; `phase2` branched | Release `v0.2.0` + CI green (Stage 6) |
 | P-21 | Rotation units wrong (rev/min vs seconds per revolution, arc-length param) | verified | `PerimeterLightOptions.SecondsPerRevolution` (3–60 s, default 12 s) + `PerimeterArcMath` | `PerimeterArcMath_ComputeLobeCenter_IsContinuousAcrossPerimeterWrap` |
 | P-22 | Fullscreen root cause unverified | verified | Confirmed & fixed: missing `ID3D11Multithread`, `AlphaMode.Ignore` on DComp swapchain, `_gate` lock held during `Present()`, unhandled `WM_PAINT`/`WM_ERASEBKGND` | `Stage1C_FullscreenEnterAndExit_WithActiveRenderLoop_CompletesWithin250Ms` |
-| P-23 | No objective test for monotony | reproduced | `AllThirteenScenesEdgeCaseTests.cs` | Anti-monotony suite (§3.5) |
-| P-24 | No visual QA process | fixed | `PHASE2_PROMPT.md` §3 + `docs/phase2/qa/` | Visual QA Loop per style |
+| P-23 | No objective test for monotony | verified | `Stage5BSection35Tests.cs` (all 13 canonical styles produce 10/10 unique canonical keyframe hashes + 0-pixel backward-seek determinism) | `Stage5BSection35Tests.Section35_AntiMonotony_AndBackwardSeekDeterminism_AllThirteenCanonicalStyles` |
+| P-24 | No visual QA process | verified | `docs/phase2/qa/*/` (contact-before/after at 1080p & 768p, critique trails, perception notes across all 13 styles + Studio UI) | Dual-res Visual QA Loop + `qa-director` sign-offs |
 | P-25 | Per-frame allocations / GC stutter risk | verified | `FoundationsEngineTests.BundledFontRegistry_And_PostChain_RenderDeterministically` (`allocPerFrame < 4096 B`) | `FoundationsEngineTests` (Stage 3A) |
 | P-26 | Drop detection needs build awareness and no-audio fallback | verified | `LoopbackSignalProcessor` + `InferNoAudioFallback` + `DemoFixtureV2` | `DropDetectorTests` |
 | P-27 | Glows clip/band without additive linear-light tone-map + dither | verified | `PostChainRenderer.cs` (AcesLite + IGN dither) + `glow-tonemap-comparison.png` | `FoundationsEngineTests` |
 | P-28 | Font pack too narrow | verified | 15 bundled OFL font files in `Assets/Fonts/` + `BundledFontRegistry.cs` + `THIRD_PARTY_NOTICES.md` | `FoundationsEngineTests` |
 | P-29 | Emoji look differs across Windows versions | verified | Bundled 63 MIT Fluent Emoji 3D PNGs in `Assets/FluentEmoji3D/` + `THIRD_PARTY_NOTICES.md` | `RichIconRenderer_AllThreeStyles_RenderNonEmptyPixels` (Stage 3B) |
 | P-30 | Roster migration (13 styles, removing Map/Notifications → NativeDesign) | verified | Removed `NativeDesignMap` & `NativeDesignNotifications` from `StyleId`, `SceneRegistry`, `StudioTypographyCatalog`; extracted `ProceduralMapRenderer.cs`; added `StyleIdMigration.cs` & `StyleIdMigrationJsonConverter` in `UserSettingsStore` | `Stage4BNativeDesignTests.RosterCleanup_*` + `Stage4BSettingsMigrationTests` (Stage 4B) |
-| P-31 | Tests/docs must reflect 13-style roster; README screenshots regenerated | open | Phase 1 README/tests | `Afterlight.Scenes.Tests` + `Integration.Tests` (Stage 5B) |
+| P-31 | Tests/docs must reflect 13-style roster; README screenshots regenerated | verified | `README.md`, `docs/ARCHITECTURE.md`, `docs/STYLES.md`, `docs/CHANGELOG.md`, 13 fresh CLI PNGs in `docs/screenshots/` | `Stage5BSection35Tests` + `Stage4CMixedTests` + `Afterlight.Integration.Tests` (`208/208` green) |
 | P-32 | No cinematic grade (`LookProfile` bloom/halation/grain/split-tone/vignette) | verified | `LookProfile.cs` + `PostChainRenderer.cs` + `tiers-and-pairings.png` | `FoundationsEngineTests` |
 | P-33 | Demo fixture too thin (20 s) to showcase styles | verified | `DemoFixtureV2.cs` (135 s, Drop 1 @ 45 s, Drop 2 @ 101 s, 3 palette fixtures) | `DemoFixtureV2_HasRequiredStructureAndCanonicalDrops` |
 | P-34 | No quality governor / LOD | verified | `QualityGovernor.cs` (`Ultra`/`High`/`Balanced`/`Low` hysteresis) | `QualityGovernor_HysteresisStepsDownAndUp` |
@@ -48,4 +48,4 @@
 | P-41 | Abrupt style switching | verified | `StyleTransitionController.cs` (320 ms depth-push crossfade) | `StyleTransitionController_BlendsOver320Ms` (Stage 3B) |
 | P-42 | No showreel / README visuals | open | Missing `docs/showreel/` | Showreel + README clips (Stage 6) |
 | P-43 | HDR / mixed-DPI correctness | verified | `Stage1C_MixedDpiAndSurfaceMode_RenderSanity` across 1.0–2.0× DPI | `Stage1C_MixedDpiAndSurfaceMode_RenderSanity` |
-| P-U01 | High GPU usage (~50% GPU on RTX 5070 Ti) when running Studio/stage | fixed | Studio preview capped to 1280×720 @ 30 fps (200 ms when paused), skipped when minimized/hidden; TrayWithOverlay GPU = 0% | `StudioWindow` throttling + Stage 3A/5A governor |
+| P-U01 | High GPU usage (~50% GPU on RTX 5070 Ti) when running Studio/stage | verified | Studio preview capped to 1280×720 @ 30 fps (5 fps paused), 12 fps round-robin visible-only StyleCards, skipped when minimized/hidden; Tray+Overlay GPU = 0% idle; 1080p render 4.81–9.94 ms/frame (`stage5b-perf.md`) | `Stage5AStudioRedesignTests` + `Stage5BSection35Tests.Section35_FullRoster1080pPerfAudit_AllThirteenStylesRenderSmoothlyWithLowAllocations` |
