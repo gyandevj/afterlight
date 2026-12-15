@@ -55,6 +55,20 @@ public sealed class StageCompositor : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
+        lock (_gpu.RenderSyncRoot)
+        {
+            RenderFrameLocked(targetBitmap, sceneRenderer, in state, layerMode, backgroundMode, in lightOptions);
+        }
+    }
+
+    private void RenderFrameLocked(
+        ID2D1Bitmap1 targetBitmap,
+        ISceneRenderer? sceneRenderer,
+        in SceneFrameState state,
+        StageLayerMode layerMode,
+        StageBackgroundMode backgroundMode,
+        in PerimeterLightOptions lightOptions)
+    {
         ID2D1DeviceContext context = _gpu.D2DContext;
         float dpiScale = state.DpiScale > 0.05f ? state.DpiScale : 1f;
         float dpi = 96f * dpiScale;

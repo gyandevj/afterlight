@@ -280,40 +280,43 @@ public sealed class DirectCompositionOutputSurface : IStageOutputSurface
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        if (_gpu.RecoverIfDeviceLost())
+        lock (_gpu.RenderSyncRoot)
         {
-            ReleaseSwapChain();
-            InitializeSwapChain();
-        }
+            if (_gpu.RecoverIfDeviceLost())
+            {
+                ReleaseSwapChain();
+                InitializeSwapChain();
+            }
 
-        if (_backBufferTarget is null || _swapChain is null)
-        {
-            return;
-        }
+            if (_backBufferTarget is null || _swapChain is null)
+            {
+                return;
+            }
 
-        StageBackgroundMode bgMode = _mode == PresentationSurfaceMode.ClickThroughOverlay
-            ? StageBackgroundMode.TransparentOverlay
-            : StageBackgroundMode.OpaqueStage;
+            StageBackgroundMode bgMode = _mode == PresentationSurfaceMode.ClickThroughOverlay
+                ? StageBackgroundMode.TransparentOverlay
+                : StageBackgroundMode.OpaqueStage;
 
-        // Immersive mode defaults strictly to pure OLED #000000 background with zero permanent chrome!
-        SceneFrameState effectiveState = _mode == PresentationSurfaceMode.ImmersiveFullscreen
-            ? state with { Palette = state.Palette with { Background = RgbaColor.Black } }
-            : state;
+            // Immersive mode defaults strictly to pure OLED #000000 background with zero permanent chrome!
+            SceneFrameState effectiveState = _mode == PresentationSurfaceMode.ImmersiveFullscreen
+                ? state with { Palette = state.Palette with { Background = RgbaColor.Black } }
+                : state;
 
-        _compositor.RenderFrame(_backBufferTarget, sceneRenderer, in effectiveState, layerMode, bgMode, in lightOptions);
+            _compositor.RenderFrame(_backBufferTarget, sceneRenderer, in effectiveState, layerMode, bgMode, in lightOptions);
 
-        // In ImmersiveFullscreen ONLY, draw the auto-hiding glass HUD (2.5s) and/or 3.0s first-use "Esc to exit" hint.
-        float escHintAlpha = EvaluateEscHintAlpha();
-        if (IsHudVisible || escHintAlpha > 0.01f)
-        {
-            DrawImmersiveHudOverlay(in effectiveState, escHintAlpha, sceneRenderer?.DisplayName ?? "Afterlight", lightOptions.Glow > 0.01f);
-        }
+            // In ImmersiveFullscreen ONLY, draw the auto-hiding glass HUD (2.5s) and/or 3.0s first-use "Esc to exit" hint.
+            float escHintAlpha = EvaluateEscHintAlpha();
+            if (IsHudVisible || escHintAlpha > 0.01f)
+            {
+                DrawImmersiveHudOverlay(in effectiveState, escHintAlpha, sceneRenderer?.DisplayName ?? "Afterlight", lightOptions.Glow > 0.01f);
+            }
 
-        SharpGen.Runtime.Result presentHr = _swapChain.Present(0, PresentFlags.None);
-        if (presentHr.Failure && _gpu.RecoverIfDeviceLost())
-        {
-            ReleaseSwapChain();
-            InitializeSwapChain();
+            SharpGen.Runtime.Result presentHr = _swapChain.Present(0, PresentFlags.None);
+            if (presentHr.Failure && _gpu.RecoverIfDeviceLost())
+            {
+                ReleaseSwapChain();
+                InitializeSwapChain();
+            }
         }
     }
 

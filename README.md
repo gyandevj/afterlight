@@ -25,6 +25,12 @@
 |---|---|
 | ![Mixed Contact Sheet](docs/screenshots/mixed-contact-sheet.png) | ![Fullscreen HUD](docs/screenshots/fullscreen-hud.png) |
 
+### All 13 Canonical Styles
+
+![Afterlight 13-Style Gallery](docs/screenshots/style-gallery-grid.png)
+
+> **Showreel & Motion Clips:** The full 45-second 1080p60 showreel (`afterlight-showreel.mp4`) and 3 short 720p60 motion clips (`clip-action-crime-thriller-drop.mp4`, `clip-mixed-choreographer.mp4`, `clip-perimeter-light-and-studio.mp4`) are attached directly to the [GitHub `v0.2.0` Release](https://github.com/gyandevj/afterlight/releases/tag/v0.2.0) (no video binaries are committed to git).
+
 ---
 
 ## System Requirements & Signing Status

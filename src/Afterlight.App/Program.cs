@@ -283,15 +283,20 @@ public static class Program
         };
 
         PerformanceTelemetrySnapshot? telemetry = null;
+        double studioWidthDip = bridge.StudioWindow.Width;
+        double studioHeightDip = bridge.StudioWindow.Height;
 
         doneTimer.Tick += (_, _) =>
         {
             doneTimer.Stop();
 
+            studioWidthDip = bridge.StudioWindow.Width;
+            studioHeightDip = bridge.StudioWindow.Height;
+
             if (!string.IsNullOrWhiteSpace(studioScreenshotPath) && bridge.StudioWindow.Content is FrameworkElement contentEl)
             {
-                double capW = bridge.StudioWindow.Width;
-                double capH = bridge.StudioWindow.Height;
+                double capW = studioWidthDip;
+                double capH = studioHeightDip;
                 double capDpi = appHost.Routing.ActiveDisplays.FirstOrDefault()?.DpiScale ?? 1.0;
                 bridge.StudioWindow.RenderDeterministicSnapshotAt(5.90);
                 StudioScreenshotCapture.CaptureElementToPng(contentEl, capW, capH, studioScreenshotPath, capDpi);
@@ -322,7 +327,7 @@ public static class Program
             $"displays={appHost.Routing.ActiveDisplays.Count}, " +
             $"chooseDisplayBannerVisible={bannerVisibleBeforeShow}, " +
             $"overlayPreservedFocus={overlayPreservedFocus}, " +
-            $"studioBoundsDip={bridge.StudioWindow.Width:F0}x{bridge.StudioWindow.Height:F0}, " +
+            $"studioBoundsDip={studioWidthDip:F0}x{studioHeightDip:F0}, " +
             $"targetFps={snap.TargetFps}, frames={snap.TotalRenderedFrames}, dropped={snap.DroppedFrameCount}, " +
             $"avgMs={snap.AverageFrameTimeMs:F2}, p95Ms={snap.P95FrameTimeMs:F2}, p99Ms={snap.P99FrameTimeMs:F2}, " +
             $"cpuPct={snap.ProcessCpuPercent:F2}, memMb={snap.WorkingSetMegabytes:F1}, " +

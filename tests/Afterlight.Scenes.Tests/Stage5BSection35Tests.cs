@@ -253,7 +253,9 @@ public sealed class Stage5BSection35Tests(GpuSceneTestFixture fx, ITestOutputHel
             long netBytesPerFrame = Math.Max(0, (allocAfter - allocBefore) / MeasureFrames - (1920L * 1080L * 4L));
 
             _output.WriteLine($"{style,-22} avg={avgMs,5:0.00} ms  p95={p95Ms,5:0.00} ms  netAlloc~={netBytesPerFrame,7} B/frame");
-            Assert.True(avgMs < 25.0, $"{style} 1080p render+readback avg {avgMs:0.00} ms exceeded ceiling.");
+            bool isHardwareGpu = _fx.Gpu.IsHardwareAdapter && !_fx.Gpu.AdapterDescription.Contains("Basic Render", StringComparison.OrdinalIgnoreCase);
+            double ceilingMs = isHardwareGpu ? 25.0 : 250.0;
+            Assert.True(avgMs < ceilingMs, $"{style} 1080p render+readback avg {avgMs:0.00} ms exceeded {ceilingMs:0.0} ms ceiling ({_fx.Gpu.AdapterDescription}).");
         }
     }
 

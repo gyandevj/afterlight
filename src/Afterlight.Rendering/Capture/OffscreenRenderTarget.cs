@@ -55,18 +55,21 @@ public sealed class OffscreenRenderTarget : IDisposable
             CPUAccessFlags = CpuAccessFlags.Read
         };
 
-        _renderTexture = _gpu.D3DDevice.CreateTexture2D(rtDesc);
-        _stagingTexture = _gpu.D3DDevice.CreateTexture2D(stagingDesc);
-        _dxgiSurface = _renderTexture.QueryInterface<IDXGISurface>();
+        lock (_gpu.RenderSyncRoot)
+        {
+            _renderTexture = _gpu.D3DDevice.CreateTexture2D(rtDesc);
+            _stagingTexture = _gpu.D3DDevice.CreateTexture2D(stagingDesc);
+            _dxgiSurface = _renderTexture.QueryInterface<IDXGISurface>();
 
-        float dpi = 96f * _dpiScale;
-        BitmapProperties1 bmpProps = new(
-            new Vortice.DCommon.PixelFormat(Format.B8G8R8A8_UNorm, Vortice.DCommon.AlphaMode.Premultiplied),
-            dpi,
-            dpi,
-            BitmapOptions.Target | BitmapOptions.CannotDraw);
+            float dpi = 96f * _dpiScale;
+            BitmapProperties1 bmpProps = new(
+                new Vortice.DCommon.PixelFormat(Format.B8G8R8A8_UNorm, Vortice.DCommon.AlphaMode.Premultiplied),
+                dpi,
+                dpi,
+                BitmapOptions.Target | BitmapOptions.CannotDraw);
 
-        _d2dTarget = _gpu.D2DContext.CreateBitmapFromDxgiSurface(_dxgiSurface, bmpProps);
+            _d2dTarget = _gpu.D2DContext.CreateBitmapFromDxgiSurface(_dxgiSurface, bmpProps);
+        }
     }
 
     public int WidthPx => _widthPx;
@@ -87,21 +90,24 @@ public sealed class OffscreenRenderTarget : IDisposable
             throw new ArgumentException($"Destination buffer too small ({destination.Length} < {required}).", nameof(destination));
         }
 
-        _gpu.D3DContext.CopyResource(_stagingTexture, _renderTexture);
-        MappedSubresource mapped = _gpu.D3DContext.Map(_stagingTexture, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None);
-        try
+        lock (_gpu.RenderSyncRoot)
         {
-            byte* srcBase = (byte*)mapped.DataPointer;
-            int srcPitch = (int)mapped.RowPitch;
-            for (int y = 0; y < _heightPx; y++)
+            _gpu.D3DContext.CopyResource(_stagingTexture, _renderTexture);
+            MappedSubresource mapped = _gpu.D3DContext.Map(_stagingTexture, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None);
+            try
             {
-                ReadOnlySpan<byte> srcRow = new(srcBase + y * srcPitch, rowBytes);
-                srcRow.CopyTo(destination.Slice(y * rowBytes, rowBytes));
+                byte* srcBase = (byte*)mapped.DataPointer;
+                int srcPitch = (int)mapped.RowPitch;
+                for (int y = 0; y < _heightPx; y++)
+                {
+                    ReadOnlySpan<byte> srcRow = new(srcBase + y * srcPitch, rowBytes);
+                    srcRow.CopyTo(destination.Slice(y * rowBytes, rowBytes));
+                }
             }
-        }
-        finally
-        {
-            _gpu.D3DContext.Unmap(_stagingTexture, 0);
+            finally
+            {
+                _gpu.D3DContext.Unmap(_stagingTexture, 0);
+            }
         }
     }
 
@@ -156,9 +162,12 @@ public sealed class OffscreenRenderTarget : IDisposable
             return;
         }
         _disposed = true;
-        _d2dTarget.Dispose();
-        _dxgiSurface.Dispose();
-        _stagingTexture.Dispose();
-        _renderTexture.Dispose();
+        lock (_gpu.RenderSyncRoot)
+        {
+            _d2dTarget.Dispose();
+            _dxgiSurface.Dispose();
+            _stagingTexture.Dispose();
+            _renderTexture.Dispose();
+        }
     }
 }

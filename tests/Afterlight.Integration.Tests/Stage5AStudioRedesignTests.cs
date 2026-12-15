@@ -209,6 +209,56 @@ public sealed class Stage5AStudioRedesignTests
         }
     }
 
+    [Fact]
+    public async Task SharedGpu_ConcurrentStudioAndStageRendering_IsThreadSafe()
+    {
+        // Regression test for concurrent Direct2D1 DeviceContext access between WPF Studio preview thread
+        // and MultiMonitorStageHost background render thread sharing one GpuRenderDevice & SceneRegistry.
+        using var gpu = new GpuRenderDevice();
+        var registry = new SceneRegistry();
+        using var stageCompositor = new StageCompositor(gpu);
+        using var studioCompositor = new StageCompositor(gpu);
+        using var stageTarget = new OffscreenRenderTarget(gpu, 640, 360, 1f);
+        using var studioTarget = new OffscreenRenderTarget(gpu, 320, 180, 1f);
+
+        LyricDocument doc = DemoFixtureV2.CreateDocument();
+        ISceneRenderer constellation = registry.GetRequired(StyleId.Constellation);
+        ISceneRenderer thriller = registry.GetRequired(StyleId.ActionCrimeThriller);
+
+        byte[] stageBuf = new byte[640 * 360 * 4];
+        byte[] studioBuf = new byte[320 * 180 * 4];
+        Exception? bgError = null;
+
+        Task bgTask = Task.Run(() =>
+        {
+            try
+            {
+                for (int i = 0; i < 20; i++)
+                {
+                    double t = 5.0 + i * 0.25;
+                    SceneFrameState st = new(doc, t, false, 640f, 360f, 1f, 1f, "Inter", PalettePreset.MidnightEmber, false, DemoFixture.DefaultDeterministicSeed);
+                    stageCompositor.RenderFrame(stageTarget.TargetBitmap, constellation, in st, StageLayerMode.Together, StageBackgroundMode.OpaqueStage, PerimeterLightOptions.Standard);
+                    stageTarget.CopyBgraPixels(stageBuf);
+                }
+            }
+            catch (Exception ex) { bgError = ex; }
+        });
+
+        for (int i = 0; i < 20; i++)
+        {
+            double t = 45.0 + i * 0.1;
+            ISceneRenderer r = (i % 2 == 0) ? constellation : thriller;
+            SceneFrameState st = new(doc, t, false, 320f, 180f, 1f, 1f, "Inter", PalettePreset.MidnightEmber, false, DemoFixture.DefaultDeterministicSeed);
+            studioCompositor.RenderFrame(studioTarget.TargetBitmap, r, in st, StageLayerMode.Together, StageBackgroundMode.OpaqueStage, PerimeterLightOptions.Standard);
+            studioTarget.CopyBgraPixels(studioBuf);
+        }
+
+        await bgTask;
+        Assert.Null(bgError);
+        Assert.Contains(stageBuf, b => b != 0);
+        Assert.Contains(studioBuf, b => b != 0);
+    }
+
     private static void RunOnSta(Action action)
     {
         Exception? caught = null;
