@@ -39,3 +39,32 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 ## 4. Typography Notes
 Afterlight resolves installed Windows system typefaces at runtime (`Segoe UI Variable`, `Segoe UI`, `Bahnschrift`, `Georgia` / `Sitka Text`, `Arial`, `Calibri` / `Candara`, `Trebuchet MS`, `Constantia` / `Palatino Linotype`, and `Consolas` for monospace code scenes) without redistributing proprietary font files.
+
+
+---
+
+## Bundled Typography (SIL Open Font License 1.1)
+
+The following open-licensed font families are bundled under `Assets/Fonts/` for deterministic cross-machine rendering under the **SIL Open Font License, Version 1.1**:
+
+- **Inter** (`Inter[opsz,wght].ttf`) — Rasmus Andersson (OFL-1.1)
+- **Inter Tight** (`InterTight[wght].ttf`) — Rasmus Andersson (OFL-1.1)
+- **Anton** (`Anton-Regular.ttf`) — Vernon Adams (OFL-1.1)
+- **Bebas Neue** (`BebasNeue-Regular.ttf`) — Ryoichi Tsunekawa / Dharma Type (OFL-1.1)
+- **Playfair Display** (`PlayfairDisplay-Italic[wght].ttf`) — Claus Eggers Sørensen (OFL-1.1)
+- **DM Serif Display** (`DMSerifDisplay-Regular.ttf`) — Colophon Foundry (OFL-1.1)
+- **Instrument Serif** (`InstrumentSerif-Regular.ttf`, `InstrumentSerif-Italic.ttf`) — Instrument (OFL-1.1)
+- **Fraunces** (`Fraunces-Italic[SOFT,WONK,opsz,wght].ttf`) — Undercase Type (OFL-1.1)
+- **Space Grotesk** (`SpaceGrotesk[wght].ttf`) — Florian Karsten (OFL-1.1)
+- **Syne** (`Syne[wght].ttf`) — Bonjour Monde (OFL-1.1)
+- **Unbounded** (`Unbounded[wght].ttf`) — Studio Koto / Polkadot (OFL-1.1)
+- **Bricolage Grotesque** (`BricolageGrotesque[opsz,wdth,wght].ttf`) — Mathieu Triay (OFL-1.1)
+- **JetBrains Mono** (`JetBrainsMono[wght].ttf`) — JetBrains (OFL-1.1)
+- **Nunito** (`Nunito[wght].ttf`) — Vernon Adams / Cyreal (OFL-1.1)
+
+
+---
+
+## Bundled 3D Emoji Artwork (MIT License)
+
+- **Microsoft Fluent UI Emoji (3D PNGs)** (`Assets/FluentEmoji3D/*.png`) — Copyright (c) Microsoft Corporation, licensed under the **MIT License** (`https://github.com/microsoft/fluentui-emoji`).

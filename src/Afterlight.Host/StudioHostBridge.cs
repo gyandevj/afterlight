@@ -1,4 +1,7 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Windows;
+using System.Windows.Threading;
 using Afterlight.Core;
 using Afterlight.Display;
 using Afterlight.Host.Stage;
@@ -20,16 +23,20 @@ public sealed class StudioHostBridge : IDisposable
 {
     private readonly AfterlightApplicationHost _appHost;
     private readonly StudioViewModel _studioVm;
-    private readonly StudioWindow _studioWindow;
+    private readonly bool _keepAliveInTray;
+    private StudioWindow? _studioWindow;
     private readonly AlbumPlayerWindow _albumPlayerWindow;
     private bool _isShuttingDown;
     private bool _disposed;
 
     public StudioHostBridge(
         AfterlightApplicationHost appHost,
-        bool enableBackgroundMediaDiscovery = true)
+        bool enableBackgroundMediaDiscovery = true,
+        bool startMinimizedInTray = false,
+        bool keepAliveInTray = true)
     {
         _appHost = appHost ?? throw new ArgumentNullException(nameof(appHost));
+        _keepAliveInTray = keepAliveInTray;
 
         // Share the single GpuRenderDevice, SceneRegistry, UserSettingsStore, DisplayRoutingController,
         // WindowsMediaSessionService, DemoAudioController, and WasapiLoopbackAnalyzer!
@@ -41,9 +48,9 @@ public sealed class StudioHostBridge : IDisposable
             loopbackAnalyzer: _appHost.LoopbackAnalyzer,
             sharedGpu: _appHost.StageHost.SharedGpu,
             sharedRegistry: _appHost.StageHost.Scenes,
-            enableBackgroundDiscovery: enableBackgroundMediaDiscovery);
+            enableBackgroundDiscovery: enableBackgroundMediaDiscovery,
+            deferUiResources: startMinimizedInTray);
 
-        _studioWindow = new StudioWindow(_studioVm, ownsViewModel: false);
         _albumPlayerWindow = new AlbumPlayerWindow(_studioVm);
 
         // Primary-display ImmersiveFullscreen confirmation shared across both StageHost and Studio Screen popover!
@@ -82,6 +89,16 @@ public sealed class StudioHostBridge : IDisposable
                 _studioVm.OpenPopover = StudioPopoverKind.About;
             });
 
+        _appHost.TrayService.CustomFlyoutRequested += (_, pt) =>
+            RunOnUi(() =>
+            {
+                if (_isShuttingDown || _disposed) return;
+                var flyout = new TrayFlyoutWindow(_studioVm, ReopenAndFocusStudio, RequestFullApplicationShutdown);
+                flyout.PositionNearScreenPoint(pt.ScreenX, pt.ScreenY);
+                flyout.Show();
+                flyout.Activate();
+            });
+
         // 3. Idle Stage <-> AlbumPlayerWindow coordination
         _appHost.IdleStage.IdleStageEntered += (_, _) =>
             RunOnUi(() =>
@@ -102,18 +119,8 @@ public sealed class StudioHostBridge : IDisposable
                 }
             });
 
-        // 4. StudioWindow lifecycle:
-        //    - If IsShowActive == true when user clicks 'X', StudioWindow.OnClosing cancels and hides to tray!
-        //    - If IsShowActive == false when user clicks 'X', StudioWindow closes and shuts down cleanly!
-        _studioWindow.Closed += (_, _) =>
-        {
-            if (!_isShuttingDown)
-            {
-                RequestFullApplicationShutdown();
-            }
-        };
-
-        // Apply initial Studio snapshot immediately to StageHost, PowerGuard, and IdleStage.
+        // 4. StudioWindow is created lazily and truly disposed when closed to tray;
+        //    if neither tray icon nor active show is present, closing Studio exits cleanly.
         ApplySnapshotToHost(_studioVm.CaptureLiveSettingsSnapshot());
     }
 
@@ -121,13 +128,31 @@ public sealed class StudioHostBridge : IDisposable
 
     public AfterlightApplicationHost AppHost => _appHost;
     public StudioViewModel ViewModel => _studioVm;
-    public StudioWindow StudioWindow => _studioWindow;
+    public StudioWindow StudioWindow => EnsureStudioWindow();
+    public bool IsStudioWindowOpen => _studioWindow is not null;
     public AlbumPlayerWindow AlbumPlayerWindow => _albumPlayerWindow;
 
     public void ShowInitialStudioWindow()
     {
-        _studioWindow.Show();
-        _studioWindow.Activate();
+        StudioWindow win = EnsureStudioWindow();
+        win.Show();
+        win.Activate();
+    }
+
+    public void CloseStudioToTray()
+    {
+        RunOnUi(() =>
+        {
+            if (_studioWindow is not null)
+            {
+                _studioWindow.Close();
+            }
+            else
+            {
+                _studioVm.ReleaseStudioUiResources();
+                TrimMemoryToTray();
+            }
+        });
     }
 
     public void ReopenAndFocusStudio()
@@ -139,20 +164,78 @@ public sealed class StudioHostBridge : IDisposable
                 return;
             }
 
-            if (!_studioWindow.IsVisible)
+            StudioWindow win = EnsureStudioWindow();
+            if (!win.IsVisible)
             {
-                _studioWindow.Show();
+                win.Show();
             }
 
-            if (_studioWindow.WindowState == WindowState.Minimized)
+            if (win.WindowState == WindowState.Minimized)
             {
-                _studioWindow.WindowState = WindowState.Normal;
+                win.WindowState = WindowState.Normal;
             }
 
-            _studioWindow.Activate();
-            _studioWindow.Focus();
+            win.Activate();
+            win.Focus();
         });
     }
+
+    private StudioWindow EnsureStudioWindow()
+    {
+        if (_studioWindow is not null)
+        {
+            return _studioWindow;
+        }
+
+        var win = new StudioWindow(_studioVm, ownsViewModel: false);
+        win.Closed += OnStudioWindowClosed;
+        _studioWindow = win;
+        return win;
+    }
+
+    private void OnStudioWindowClosed(object? sender, EventArgs e)
+    {
+        if (sender is StudioWindow closed)
+        {
+            closed.Closed -= OnStudioWindowClosed;
+        }
+        _studioWindow = null;
+
+        if (_isShuttingDown)
+        {
+            return;
+        }
+
+        if (_keepAliveInTray || _appHost.TrayService.IsTrayIconInstalled || _appHost.Routing.IsShowActive)
+        {
+            _studioVm.ReleaseStudioUiResources();
+            Dispatcher.CurrentDispatcher.BeginInvoke(
+                DispatcherPriority.ContextIdle,
+                new Action(TrimMemoryToTray));
+        }
+        else
+        {
+            RequestFullApplicationShutdown();
+        }
+    }
+
+    private static void TrimMemoryToTray()
+    {
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        GC.WaitForPendingFinalizers();
+        GC.Collect(2, GCCollectionMode.Forced, blocking: true, compacting: true);
+        try
+        {
+            SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle, (IntPtr)(-1), (IntPtr)(-1));
+        }
+        catch
+        {
+            // Best-effort working-set trim.
+        }
+    }
+
+    [DllImport("kernel32.dll")]
+    private static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr dwMinimumWorkingSetSize, IntPtr dwMaximumWorkingSetSize);
 
     public void RequestFullApplicationShutdown()
     {
@@ -165,7 +248,8 @@ public sealed class StudioHostBridge : IDisposable
         RunOnUi(() =>
         {
             try { _albumPlayerWindow.ClosePermanently(); } catch { }
-            try { _studioWindow.ClosePermanently(); } catch { }
+            try { _studioWindow?.ClosePermanently(); } catch { }
+            _studioWindow = null;
             try { _studioVm.Dispose(); } catch { }
             try { _appHost.QuitApplication(); } catch { }
             ShutdownCompleted?.Invoke(this, EventArgs.Empty);

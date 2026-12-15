@@ -1,0 +1,14 @@
+style,avg_cli_process_ms,video_30s_60fps_wall_s
+ship,0.0,0.00
+fisheye,0.0,0.00
+visual,0.0,0.00
+fisheye-visual,0.0,0.00
+codestyle,0.0,0.00
+codestyle-visual,0.0,0.00
+branches,0.0,0.00
+web,0.0,0.00
+constellation,0.0,0.00
+native-design,0.0,0.00
+native-design-money,0.0,0.00
+native-design-map,0.0,0.00
+native-design-notifications,355.5,10.54

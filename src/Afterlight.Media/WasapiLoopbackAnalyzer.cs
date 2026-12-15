@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Afterlight.Core;
 
 namespace Afterlight.Media;
 
@@ -27,36 +28,88 @@ public sealed class LoopbackSignalProcessor
     private float _smoothedTransient;
     private float _adaptivePeak = 0.18f;
 
+    // Stage 2C: Multi-band + Build/Drop detector state (allocation-free)
+    private float _lpBassState;
+    private float _lpMidState;
+    private float _prevSubBassRms;
+    private float _shortTermRms;
+    private float _longTermRms;
+    private float _prevLongTermRms;
+    private float _longTermTrend;
+    private float _smoothedBass;
+    private float _smoothedMid;
+    private float _smoothedHigh;
+    private float _smoothedBeat;
+    private float _buildAmount;
+    private float _dropIntensity;
+    private float _dropCooldownRemaining;
+    private float _dropEmphasis = 1.0f;
+
+    public float DropEmphasis
+    {
+        get => _dropEmphasis;
+        set => _dropEmphasis = Math.Clamp(value, 0f, 2f);
+    }
+
     public float ProcessInterleavedFloat32(
         ReadOnlySpan<float> samples,
         int channels,
         double deltaTimeSeconds,
         bool isSilentFlag = false,
-        bool reducedMotion = false)
+        bool reducedMotion = false,
+        int sampleRateHz = 48000)
     {
         if (isSilentFlag || samples.IsEmpty || channels <= 0)
         {
-            return ApplyInstantRms(0f, deltaTimeSeconds, reducedMotion).Envelope;
+            return ApplyInstantBands(0f, 0f, 0f, 0f, deltaTimeSeconds, reducedMotion).Envelope;
         }
 
-        double sumSq = 0.0;
         int frameCount = samples.Length / channels;
         if (frameCount <= 0)
         {
-            return ApplyInstantRms(0f, deltaTimeSeconds, reducedMotion).Envelope;
+            return ApplyInstantBands(0f, 0f, 0f, 0f, deltaTimeSeconds, reducedMotion).Envelope;
         }
 
-        for (int i = 0; i < samples.Length; i++)
+        double sr = Math.Clamp(sampleRateHz, 8000, 192000);
+        float aBass = 1f - MathF.Exp(-2f * MathF.PI * 95f / (float)sr);
+        float aMid = 1f - MathF.Exp(-2f * MathF.PI * 2400f / (float)sr);
+
+        double sumSq = 0.0;
+        double sumBassSq = 0.0;
+        double sumMidSq = 0.0;
+        double sumHighSq = 0.0;
+
+        for (int f = 0; f < frameCount; f++)
         {
-            float v = samples[i];
-            if (float.IsFinite(v))
+            double mono = 0.0;
+            int baseIdx = f * channels;
+            for (int c = 0; c < channels; c++)
             {
-                sumSq += v * v;
+                float v = samples[baseIdx + c];
+                if (float.IsFinite(v))
+                {
+                    mono += v;
+                }
             }
+            float x = (float)(mono / channels);
+            _lpBassState += aBass * (x - _lpBassState);
+            _lpMidState += aMid * (x - _lpMidState);
+            float bass = _lpBassState;
+            float mid = _lpMidState - _lpBassState;
+            float high = x - _lpMidState;
+
+            sumSq += x * x;
+            sumBassSq += bass * bass;
+            sumMidSq += mid * mid;
+            sumHighSq += high * high;
         }
 
-        float rms = MathF.Sqrt((float)(sumSq / samples.Length));
-        return ApplyInstantRms(rms, deltaTimeSeconds, reducedMotion).Envelope;
+        float invN = 1f / frameCount;
+        float rms = MathF.Sqrt((float)(sumSq * invN));
+        float bassRms = MathF.Sqrt((float)(sumBassSq * invN));
+        float midRms = MathF.Sqrt((float)(sumMidSq * invN));
+        float highRms = MathF.Sqrt((float)(sumHighSq * invN));
+        return ApplyInstantBands(rms, bassRms, midRms, highRms, deltaTimeSeconds, reducedMotion).Envelope;
     }
 
     public float ProcessInterleavedPcm16(
@@ -68,7 +121,7 @@ public sealed class LoopbackSignalProcessor
     {
         if (isSilentFlag || samples.IsEmpty || channels <= 0)
         {
-            return ApplyInstantRms(0f, deltaTimeSeconds, reducedMotion).Envelope;
+            return ApplyInstantBands(0f, 0f, 0f, 0f, deltaTimeSeconds, reducedMotion).Envelope;
         }
 
         double sumSq = 0.0;
@@ -79,10 +132,73 @@ public sealed class LoopbackSignalProcessor
         }
 
         float rms = MathF.Sqrt((float)(sumSq / samples.Length));
-        return ApplyInstantRms(rms, deltaTimeSeconds, reducedMotion).Envelope;
+        return ApplyInstantBands(rms, rms * 0.65f, rms * 0.60f, rms * 0.35f, deltaTimeSeconds, reducedMotion).Envelope;
     }
 
     public (float Envelope, float Transient) CurrentMetrics => (_smoothedEnvelope, _smoothedTransient);
+
+    public AudioFrameMetrics CurrentRichMetrics => new(
+        Bass: _smoothedBass,
+        Mid: _smoothedMid,
+        High: _smoothedHigh,
+        Rms: _smoothedEnvelope,
+        Beat: _smoothedBeat,
+        BuildAmount: _buildAmount,
+        DropIntensity: _dropIntensity,
+        IsDropActive: _dropIntensity > 0.12f,
+        Section: _dropIntensity > 0.12f ? SongSection.Chorus : (_buildAmount > 0.35f ? SongSection.PreChorus : SongSection.Verse),
+        SectionProgress: 0.5f,
+        Envelope: _smoothedEnvelope,
+        Transient: _smoothedTransient);
+
+    public static AudioFrameMetrics InferNoAudioFallback(LyricDocument? doc, double timeSeconds, float dropEmphasis = 1.0f)
+    {
+        if (doc is null || doc.Lines.Count == 0)
+        {
+            return new AudioFrameMetrics(0.1f, 0.1f, 0.08f, 0.1f, 0f, 0f, 0f, false, SongSection.Intro, 0f, 0.1f, 0f);
+        }
+
+        if (string.Equals(doc.TrackId, DemoFixtureV2.TrackId, StringComparison.OrdinalIgnoreCase))
+        {
+            return DemoFixtureV2.EvaluateAudioMetrics(timeSeconds, dropEmphasis);
+        }
+
+        // Heuristic: detect chorus via repeated line text or after >1.5s gap
+        float drop = 0f;
+        SongSection section = SongSection.Verse;
+        for (int i = 0; i < doc.Lines.Count; i++)
+        {
+            LyricLine line = doc.Lines[i];
+            if (timeSeconds >= line.StartSeconds && timeSeconds <= line.EndSeconds)
+            {
+                bool hasGapBefore = i > 0 && (line.StartSeconds - doc.Lines[i - 1].EndSeconds) > 1.5;
+                if (hasGapBefore)
+                {
+                    section = SongSection.Chorus;
+                    double dt = timeSeconds - line.StartSeconds;
+                    if (dt >= 0 && dt < 1.2)
+                    {
+                        drop = Math.Clamp(MathF.Exp(-(float)dt / 0.42f) * dropEmphasis, 0f, 1f);
+                    }
+                }
+                break;
+            }
+        }
+
+        return new AudioFrameMetrics(
+            Bass: 0.35f + drop * 0.45f,
+            Mid: 0.40f,
+            High: 0.25f,
+            Rms: 0.38f + drop * 0.25f,
+            Beat: drop * 0.8f,
+            BuildAmount: 0f,
+            DropIntensity: drop,
+            IsDropActive: drop > 0.12f,
+            Section: section,
+            SectionProgress: 0.5f,
+            Envelope: 0.38f + drop * 0.25f,
+            Transient: drop);
+    }
 
     public void Reset()
     {
@@ -90,9 +206,29 @@ public sealed class LoopbackSignalProcessor
         _previousInstantRms = 0f;
         _smoothedTransient = 0f;
         _adaptivePeak = 0.18f;
+        _lpBassState = 0f;
+        _lpMidState = 0f;
+        _prevSubBassRms = 0f;
+        _shortTermRms = 0f;
+        _longTermRms = 0f;
+        _prevLongTermRms = 0f;
+        _longTermTrend = 0f;
+        _smoothedBass = 0f;
+        _smoothedMid = 0f;
+        _smoothedHigh = 0f;
+        _smoothedBeat = 0f;
+        _buildAmount = 0f;
+        _dropIntensity = 0f;
+        _dropCooldownRemaining = 0f;
     }
 
-    private (float Envelope, float Transient) ApplyInstantRms(float rawRms, double dtSeconds, bool reducedMotion)
+    private (float Envelope, float Transient) ApplyInstantBands(
+        float rawRms,
+        float rawBass,
+        float rawMid,
+        float rawHigh,
+        double dtSeconds,
+        bool reducedMotion)
     {
         float dt = (float)Math.Clamp(dtSeconds, 0.001, 0.25);
 
@@ -107,13 +243,73 @@ public sealed class LoopbackSignalProcessor
         }
 
         float normalizedRms = Math.Clamp(rawRms / _adaptivePeak, 0f, 1f);
+        float normBass = Math.Clamp(rawBass / _adaptivePeak, 0f, 1f);
+        float normMid = Math.Clamp(rawMid / _adaptivePeak, 0f, 1f);
+        float normHigh = Math.Clamp(rawHigh / _adaptivePeak, 0f, 1f);
 
         // Fast attack (~25ms), smooth release (~185ms)
         float tau = normalizedRms > _smoothedEnvelope ? 0.025f : 0.185f;
         float alpha = 1f - MathF.Exp(-dt / tau);
         _smoothedEnvelope = Math.Clamp(_smoothedEnvelope + ((normalizedRms - _smoothedEnvelope) * alpha), 0f, 1f);
 
-        // Positive energy flux transient
+        // Band smoothing
+        float aBand = 1f - MathF.Exp(-dt / 0.055f);
+        _smoothedBass += (normBass - _smoothedBass) * aBand;
+        _smoothedMid += (normMid - _smoothedMid) * aBand;
+        _smoothedHigh += (normHigh - _smoothedHigh) * aBand;
+
+        // Short-term (~80ms) vs long-term (~3s) energy ratio R
+        if (_longTermRms <= 1e-5f && normalizedRms > 0.01f)
+        {
+            _longTermRms = normalizedRms;
+            _shortTermRms = normalizedRms;
+            _prevLongTermRms = normalizedRms;
+        }
+
+        float aShort = 1f - MathF.Exp(-dt / 0.080f);
+        float aLong = 1f - MathF.Exp(-dt / 3.0f);
+        _shortTermRms += (normalizedRms - _shortTermRms) * aShort;
+        _prevLongTermRms = _longTermRms;
+        _longTermRms += (normalizedRms - _longTermRms) * aLong;
+
+        float ratioR = _shortTermRms / MathF.Max(_longTermRms, 0.03f);
+        float longSlope = (_longTermRms - _prevLongTermRms) / dt;
+        _longTermTrend += (longSlope - _longTermTrend) * (1f - MathF.Exp(-dt / 0.35f));
+
+        // Build: rising long-window energy + high-band riser energy
+        float highRatio = _smoothedHigh / MathF.Max(_smoothedBass + _smoothedMid + _smoothedHigh, 0.05f);
+        float buildTarget = Math.Clamp((_longTermTrend * 6.5f) + Math.Max(0f, highRatio - 0.28f) * 1.4f, 0f, 1f);
+        _buildAmount += (buildTarget - _buildAmount) * (1f - MathF.Exp(-dt / 0.25f));
+
+        // Sub-bass flux (using smoothed bass to reject single-window phase aliasing) & Drop detector (1.5s cooldown)
+        float subBassFlux = Math.Max(0f, _smoothedBass - _prevSubBassRms);
+        _prevSubBassRms = _smoothedBass;
+
+        _dropCooldownRemaining = Math.Max(0f, _dropCooldownRemaining - dt);
+        float sens = Math.Clamp(_dropEmphasis, 0.0f, 2.0f);
+        float fluxThreshold = sens > 0.01f ? (0.14f / Math.Clamp(sens, 0.25f, 2.0f)) : 99f;
+        float ratioThreshold = sens > 0.01f ? (1.42f / Math.Clamp(0.75f + 0.25f * sens, 0.5f, 1.5f)) : 99f;
+
+        bool afterBuildOrBreakdown = _buildAmount > 0.18f || _longTermRms < 0.22f;
+        bool isMassiveImpact = subBassFlux > fluxThreshold * 1.55f && ratioR > ratioThreshold * 1.15f;
+        bool triggerDrop = _dropCooldownRemaining <= 0f &&
+                           sens > 0.01f &&
+                           ((subBassFlux > fluxThreshold && ratioR > ratioThreshold && afterBuildOrBreakdown) || isMassiveImpact);
+
+        if (triggerDrop)
+        {
+            float rawDrop = Math.Clamp((subBassFlux * 2.2f + (ratioR - 1.0f) * 0.45f) * sens, 0.55f, 1.0f);
+            _dropIntensity = MathF.Max(_dropIntensity, rawDrop);
+            _dropCooldownRemaining = 1.5f;
+        }
+        else
+        {
+            // ~500ms exponential release
+            _dropIntensity *= MathF.Exp(-dt / 0.45f);
+            if (_dropIntensity < 0.005f) _dropIntensity = 0f;
+        }
+
+        // Positive energy flux transient / beat
         float positiveDelta = Math.Max(0f, normalizedRms - _previousInstantRms);
         _previousInstantRms = normalizedRms;
 
@@ -131,6 +327,9 @@ public sealed class LoopbackSignalProcessor
         {
             _smoothedTransient *= MathF.Exp(-dt / 0.11f);
         }
+
+        float beatPulse = Math.Clamp(subBassFlux * 3.8f, 0f, 1f);
+        _smoothedBeat = beatPulse > _smoothedBeat ? beatPulse : _smoothedBeat * MathF.Exp(-dt / 0.12f);
 
         if (_smoothedEnvelope < 0.001f) _smoothedEnvelope = 0f;
         if (_smoothedTransient < 0.001f) _smoothedTransient = 0f;

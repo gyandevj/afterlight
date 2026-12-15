@@ -193,7 +193,7 @@ public sealed class AllThirteenScenesEdgeCaseTests : IClassFixture<GpuSceneTestF
     {
         StyleId[] expected = Enum.GetValues<StyleId>();
         Assert.Equal(13, expected.Length);
-        Assert.Equal(13, _fx.Registry.All.Count);
+        Assert.Equal(expected.Length, _fx.Registry.All.Count);
 
         LyricDocument demo = DemoFixture.CreateDemoDocument();
         HashSet<string> distinctHashes = new(StringComparer.Ordinal);
@@ -207,9 +207,7 @@ public sealed class AllThirteenScenesEdgeCaseTests : IClassFixture<GpuSceneTestF
             Assert.False(string.IsNullOrWhiteSpace(renderer.Description));
 
             bool expectedCurated = styleId is StyleId.NativeDesign
-                or StyleId.NativeDesignMoney
-                or StyleId.NativeDesignMap
-                or StyleId.NativeDesignNotifications;
+                or StyleId.NativeDesignMoney;
             Assert.Equal(expectedCurated, renderer.PreservesCuratedPalette);
 
             FrameAnalysis still = _fx.RenderAndAnalyze720p(renderer, demo, timeSeconds: 10.8, PalettePreset.MidnightEmber, StageLayerMode.LyricsOnly);
@@ -424,5 +422,42 @@ public sealed class AllThirteenScenesEdgeCaseTests : IClassFixture<GpuSceneTestF
         string reducedA = _fx.RenderSha256At1080p(renderer, demo, timeSeconds: 5.9, palette, reducedMotion: true);
         string reducedB = _fx.RenderSha256At1080p(renderer, demo, timeSeconds: 5.9, palette, reducedMotion: true);
         Assert.Equal(reducedA, reducedB);
+    }
+
+    [Fact]
+    public void EdgeCase7B_NativeDesign_LocationMapCard_IsBitExactAcrossRepeatedRendersAndSeeks()
+    {
+        ISceneRenderer renderer = _fx.Registry.GetRequired(StyleId.NativeDesign);
+        LyricDocument demo = DemoFixture.CreateDemoDocument();
+        PalettePreset palette = PalettePreset.FromNameOrDefault(null, StyleId.NativeDesign);
+
+        // Animated LocationMap card at t=10.8s (Previously flaky on hardware GPU due to PushLayer GeometricMask)
+        string expectedAnimated = _fx.RenderSha256At1080p(renderer, demo, timeSeconds: 10.8, palette);
+        for (int i = 0; i < 12; i++)
+        {
+            if (i % 4 == 2)
+            {
+                _ = _fx.RenderSha256At1080p(renderer, demo, timeSeconds: 2.1, palette);
+                _ = _fx.RenderSha256At1080p(renderer, demo, timeSeconds: 18.2, palette);
+            }
+
+            string actual = _fx.RenderSha256At1080p(renderer, demo, timeSeconds: 10.8, palette);
+            Assert.Equal(expectedAnimated, actual);
+        }
+
+        // Static ReducedMotion LocationMap card at t=9.01s and older-card transition at t=12.7s
+        string expectedReduced = _fx.RenderSha256At1080p(renderer, demo, timeSeconds: 9.01, palette, reducedMotion: true);
+        for (int i = 0; i < 12; i++)
+        {
+            string actual = _fx.RenderSha256At1080p(renderer, demo, timeSeconds: 9.01, palette, reducedMotion: true);
+            Assert.Equal(expectedReduced, actual);
+        }
+
+        string expectedTransition = _fx.RenderSha256At1080p(renderer, demo, timeSeconds: 12.7, palette);
+        for (int i = 0; i < 6; i++)
+        {
+            string actual = _fx.RenderSha256At1080p(renderer, demo, timeSeconds: 12.7, palette);
+            Assert.Equal(expectedTransition, actual);
+        }
     }
 }

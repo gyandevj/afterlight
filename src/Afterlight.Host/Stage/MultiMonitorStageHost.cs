@@ -34,6 +34,7 @@ public delegate IStageOutputSurface StageOutputSurfaceFactory(
 public sealed class MultiMonitorStageHost : IDisposable
 {
     private readonly object _gate = new();
+    private readonly object _renderGate = new();
     private readonly GpuRenderDevice _gpu;
     private readonly bool _ownsGpu;
     private readonly StageCompositor _compositor;
@@ -303,7 +304,7 @@ public sealed class MultiMonitorStageHost : IDisposable
         _sceneRegistry.TryGet(styleId, out ISceneRenderer? renderer);
         AfterlightUserSettings settingsSnap = _routing.GetSettingsSnapshot();
 
-        lock (_gate)
+        lock (_renderGate)
         {
             for (int i = 0; i < targets.Length; i++)
             {
@@ -414,6 +415,7 @@ public sealed class MultiMonitorStageHost : IDisposable
     private void ReconcileOutputsAndLoopState()
     {
         bool shouldRunLoop = false;
+        List<IStageOutputSurface>? toDispose = null;
 
         lock (_gate)
         {
@@ -424,7 +426,7 @@ public sealed class MultiMonitorStageHost : IDisposable
 
             if (_suspendedForSessionLock || !_routing.IsShowActive)
             {
-                DestroyAllSurfacesLocked();
+                toDispose = DetachAllSurfacesLocked();
             }
             else
             {
@@ -436,7 +438,7 @@ public sealed class MultiMonitorStageHost : IDisposable
                     desiredById[desiredOutputs[i].StableId] = desiredOutputs[i];
                 }
 
-                // Tear down surfaces for displays that unplugged or had both Lyrics & EdgeLight turned off,
+                // Detach surfaces for displays that unplugged or had both Lyrics & EdgeLight turned off,
                 // or whose SurfaceMode switched between ClickThroughOverlay <-> ImmersiveFullscreen.
                 foreach (string existingId in _surfacesByStableId.Keys.ToArray())
                 {
@@ -445,7 +447,7 @@ public sealed class MultiMonitorStageHost : IDisposable
                         existingSurface.SurfaceMode != desired.SurfaceMode)
                     {
                         UnsubscribeSurfaceEvents(existingSurface);
-                        existingSurface.Dispose();
+                        (toDispose ??= []).Add(existingSurface);
                         _surfacesByStableId.Remove(existingId);
                     }
                 }
@@ -468,6 +470,17 @@ public sealed class MultiMonitorStageHost : IDisposable
                 }
 
                 shouldRunLoop = _surfacesByStableId.Count > 0;
+            }
+        }
+
+        if (toDispose is { Count: > 0 })
+        {
+            lock (_renderGate)
+            {
+                for (int i = 0; i < toDispose.Count; i++)
+                {
+                    toDispose[i].Dispose();
+                }
             }
         }
 
@@ -672,6 +685,18 @@ public sealed class MultiMonitorStageHost : IDisposable
         {
             DestroyAllSurfacesLocked();
         }
+    }
+
+    private List<IStageOutputSurface> DetachAllSurfacesLocked()
+    {
+        List<IStageOutputSurface> detached = new(_surfacesByStableId.Count);
+        foreach (IStageOutputSurface surface in _surfacesByStableId.Values)
+        {
+            UnsubscribeSurfaceEvents(surface);
+            detached.Add(surface);
+        }
+        _surfacesByStableId.Clear();
+        return detached;
     }
 
     private void DestroyAllSurfacesLocked()

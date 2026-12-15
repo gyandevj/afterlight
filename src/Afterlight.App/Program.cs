@@ -99,6 +99,46 @@ public static class Program
                 return ExecuteRenderVideo(args);
             }
 
+            if (HasFlag(args, "--contact-sheet"))
+            {
+                return ExecuteContactSheet(args);
+            }
+
+            if (HasFlag(args, "--lab"))
+            {
+                var wpfApp = Application.Current ?? new Application();
+                var lab = new Afterlight.Studio.Views.SceneLabWindow();
+                wpfApp.Run(lab);
+                return 0;
+            }
+
+            if (HasFlag(args, "--gallery"))
+            {
+                string? outPath = GetOption(args, "--out");
+                if (!string.IsNullOrWhiteSpace(outPath))
+                {
+                    double dpi = ParseDouble(GetOption(args, "--dpi-scale"), 1.0);
+                    FrameworkElement root = Afterlight.Studio.Views.ComponentGalleryWindow.BuildGalleryRoot();
+                    StudioScreenshotCapture.CaptureElementToPng(root, 1280, 860, outPath, dpi);
+                    Console.WriteLine($"Captured Component Gallery PNG: {Path.GetFullPath(outPath)}");
+                    return 0;
+                }
+
+                var wpfApp = Application.Current ?? new Application();
+                var gallery = new Afterlight.Studio.Views.ComponentGalleryWindow();
+                wpfApp.Run(gallery);
+                return 0;
+            }
+
+            if (HasFlag(args, "--capture-studio-qa"))
+            {
+                string outDir = GetOption(args, "--out") ?? Path.Combine(Environment.CurrentDirectory, "docs", "phase2", "qa", "studio");
+                StudioScreenshotCapture.CaptureStage5AQaSuite(outDir);
+                CaptureFullscreenHudStill(Path.Combine(outDir, "fullscreen-hud.png"));
+                Console.WriteLine($"Captured Stage 5A Studio QA suite to: {Path.GetFullPath(outDir)}");
+                return 0;
+            }
+
             if (HasFlag(args, "--smoke-stage"))
             {
                 return ExecuteLiveStage(args);
@@ -145,13 +185,25 @@ public static class Program
             enableGlobalShortcuts: true,
             enableDemoHardwareAudio: true);
 
-        using var bridge = new StudioHostBridge(appHost, enableBackgroundMediaDiscovery: true);
+        bool startInTray = HasFlag(args, "--tray") || settingsStore.Load().StartMinimizedInTray;
+        using var bridge = new StudioHostBridge(
+            appHost,
+            enableBackgroundMediaDiscovery: true,
+            startMinimizedInTray: startInTray,
+            keepAliveInTray: true);
 
         singleInstance.SecondInstanceActivated += (_, _) => bridge.ReopenAndFocusStudio();
         bridge.ShutdownCompleted += (_, _) => wpfApp.Dispatcher.BeginInvokeShutdown(DispatcherPriority.Normal);
 
-        // Show Studio immediately on Frame 1 (Constellation + MidnightEmber running local 20s demo)!
-        bridge.ShowInitialStudioWindow();
+        if (startInTray)
+        {
+            bridge.CloseStudioToTray();
+        }
+        else
+        {
+            // Show Studio immediately on Frame 1 (Constellation + MidnightEmber running local 20s demo)!
+            bridge.ShowInitialStudioWindow();
+        }
         wpfApp.Run();
 
         return 0;
@@ -186,7 +238,7 @@ public static class Program
             enableGlobalShortcuts: false,
             enableDemoHardwareAudio: false);
 
-        using var bridge = new StudioHostBridge(appHost, enableBackgroundMediaDiscovery: false);
+        using var bridge = new StudioHostBridge(appHost, enableBackgroundMediaDiscovery: false, keepAliveInTray: false);
 
         if (!string.IsNullOrWhiteSpace(styleArg) && SceneRegistry.TryParseStyleId(styleArg, out StyleId parsedStyle))
         {
@@ -231,15 +283,20 @@ public static class Program
         };
 
         PerformanceTelemetrySnapshot? telemetry = null;
+        double studioWidthDip = bridge.StudioWindow.Width;
+        double studioHeightDip = bridge.StudioWindow.Height;
 
         doneTimer.Tick += (_, _) =>
         {
             doneTimer.Stop();
 
+            studioWidthDip = bridge.StudioWindow.Width;
+            studioHeightDip = bridge.StudioWindow.Height;
+
             if (!string.IsNullOrWhiteSpace(studioScreenshotPath) && bridge.StudioWindow.Content is FrameworkElement contentEl)
             {
-                double capW = bridge.StudioWindow.Width;
-                double capH = bridge.StudioWindow.Height;
+                double capW = studioWidthDip;
+                double capH = studioHeightDip;
                 double capDpi = appHost.Routing.ActiveDisplays.FirstOrDefault()?.DpiScale ?? 1.0;
                 bridge.StudioWindow.RenderDeterministicSnapshotAt(5.90);
                 StudioScreenshotCapture.CaptureElementToPng(contentEl, capW, capH, studioScreenshotPath, capDpi);
@@ -270,7 +327,7 @@ public static class Program
             $"displays={appHost.Routing.ActiveDisplays.Count}, " +
             $"chooseDisplayBannerVisible={bannerVisibleBeforeShow}, " +
             $"overlayPreservedFocus={overlayPreservedFocus}, " +
-            $"studioBoundsDip={bridge.StudioWindow.Width:F0}x{bridge.StudioWindow.Height:F0}, " +
+            $"studioBoundsDip={studioWidthDip:F0}x{studioHeightDip:F0}, " +
             $"targetFps={snap.TargetFps}, frames={snap.TotalRenderedFrames}, dropped={snap.DroppedFrameCount}, " +
             $"avgMs={snap.AverageFrameTimeMs:F2}, p95Ms={snap.P95FrameTimeMs:F2}, p99Ms={snap.P99FrameTimeMs:F2}, " +
             $"cpuPct={snap.ProcessCpuPercent:F2}, memMb={snap.WorkingSetMegabytes:F1}, " +
@@ -343,14 +400,17 @@ public static class Program
 
     private static int ExecuteRenderFrame(string[] args)
     {
-        string output = GetRequiredOption(args, "--output");
+        string output = GetOption(args, "--output") ?? GetRequiredOption(args, "--out");
         (int widthPx, int heightPx) = ParseSize(GetOption(args, "--size") ?? "1920x1080");
         float dpiScale = ParseFloat(GetOption(args, "--dpi"), 1f);
         float textScale = ParseFloat(GetOption(args, "--text-scale"), 1f);
         string fontFamily = GetOption(args, "--font") ?? TextLayoutCache.DefaultFontFamily;
         bool calibration = HasFlag(args, "--calibration");
         double defaultTime = calibration ? 6.3 : 5.9;
-        double timeSec = ParseDouble(GetOption(args, "--time"), defaultTime);
+        string? timeRaw = GetOption(args, "--time");
+        double timeSec = timeRaw is not null && timeRaw.EndsWith("ms", StringComparison.OrdinalIgnoreCase)
+            ? ParseDouble(timeRaw[..^2], defaultTime * 1000.0) / 1000.0
+            : ParseDouble(timeRaw, defaultTime);
         bool paused = HasFlag(args, "--paused");
         bool reducedMotion = HasFlag(args, "--reduced-motion");
         bool lightOnly = HasFlag(args, "--light-only");
@@ -360,13 +420,24 @@ public static class Program
 
         using GpuRenderDevice gpu = new();
         using StageCompositor compositor = new(gpu);
+        compositor.PostChain.EnableTonemap = !HasFlag(args, "--no-tonemap");
         SceneRegistry registry = new();
 
         string? styleArg = GetOption(args, "--style");
         ISceneRenderer? renderer = null;
         StyleId styleHint = StyleId.Constellation;
 
-        if (!lightOnly)
+        if (string.Equals(styleArg, "foundations", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(styleArg, "palettesampler", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(styleArg, "palette-sampler", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!registry.TryGetByName(styleArg!, out renderer))
+            {
+                throw new InvalidOperationException($"Diagnostic style '{styleArg}' not found.");
+            }
+            styleHint = renderer.StyleId;
+        }
+        else if (!lightOnly)
         {
             string targetStyle = styleArg ?? "constellation";
             if (!SceneRegistry.TryParseStyleId(targetStyle, out styleHint))
@@ -386,18 +457,23 @@ public static class Program
             styleHint = parsedHint;
         }
 
-        string? presetArg = GetOption(args, "--preset");
+        string? presetArg = GetOption(args, "--preset") ?? GetOption(args, "--palette");
+        bool demoV2 = HasFlag(args, "--demo-v2");
         PalettePreset palette = presetArg is not null
             ? PalettePreset.FromNameOrDefault(presetArg, styleHint)
             : (calibration ? PalettePreset.ConstellationCalibration : PalettePreset.FromNameOrDefault(null, styleHint));
 
         LyricDocument document = calibration
             ? DemoFixture.CreateCalibrationDocument()
-            : DemoFixture.CreateDemoDocument();
+            : (demoV2 ? DemoFixtureV2.CreateDocument() : DemoFixture.CreateDemoDocument());
 
-        (float env, float trans) = calibration
-            ? (0f, 0f)
-            : DemoFixture.EvaluateDemoAudioMetrics(timeSec);
+        AudioFrameMetrics metrics = calibration
+            ? default
+            : (demoV2
+                ? DemoFixtureV2.EvaluateAudioMetrics(timeSec)
+                : new AudioFrameMetrics(0f, 0f, 0f, 0f, 0f, 0f, 0f, false, SongSection.Verse, 0f,
+                    DemoFixture.EvaluateDemoAudioMetrics(timeSec).Envelope,
+                    DemoFixture.EvaluateDemoAudioMetrics(timeSec).Transient));
 
         PerimeterLightOptions lightOptions = ParseLightOptions(args);
         StageLayerMode layerMode = lightOnly
@@ -409,6 +485,10 @@ public static class Program
             : StageBackgroundMode.OpaqueStage;
 
         using OffscreenRenderTarget target = new(gpu, widthPx, heightPx, dpiScale);
+
+        LookProfile? activeLook = (HasFlag(args, "--look") || string.Equals(styleArg, "foundations", StringComparison.OrdinalIgnoreCase))
+            ? LookProfile.ForStyle(styleHint)
+            : null;
 
         SceneFrameState state = new(
             Document: document,
@@ -422,8 +502,19 @@ public static class Program
             Palette: palette,
             ReducedMotion: reducedMotion,
             DeterministicSeed: seed,
-            AudioEnvelope: env,
-            AudioTransient: trans);
+            AudioEnvelope: metrics.Envelope,
+            AudioTransient: metrics.Transient,
+            Bass: metrics.Bass,
+            Mid: metrics.Mid,
+            High: metrics.High,
+            Rms: metrics.Rms,
+            Beat: metrics.Beat,
+            BuildAmount: metrics.BuildAmount,
+            DropIntensity: metrics.DropIntensity,
+            IsDropActive: metrics.IsDropActive,
+            Section: metrics.Section,
+            SectionProgress: metrics.SectionProgress,
+            ActiveLook: activeLook);
 
         compositor.RenderFrame(target.TargetBitmap, renderer, in state, layerMode, bgMode, in lightOptions);
         target.SavePng(output, preserveAlpha: transparent);
@@ -431,6 +522,86 @@ public static class Program
         Console.WriteLine(
             $"Rendered PNG: {Path.GetFullPath(output)} ({widthPx}x{heightPx} @ {dpiScale:0.##}x DPI, " +
             $"style={(lightOnly ? "light-only" : styleHint.ToString())}, preset={palette.Name}, t={timeSec:0.###}s, gpu={gpu.AdapterDescription})");
+        return 0;
+    }
+
+    private static int ExecuteContactSheet(string[] args)
+    {
+        string output = GetOption(args, "--output") ?? GetRequiredOption(args, "--out");
+        string targetStyle = GetOption(args, "--style") ?? "constellation";
+        string? presetArg = GetOption(args, "--preset") ?? GetOption(args, "--palette");
+
+        using GpuRenderDevice gpu = new();
+        using StageCompositor compositor = new(gpu);
+        compositor.PostChain.EnableTonemap = !HasFlag(args, "--no-tonemap");
+        SceneRegistry registry = new();
+        if (!registry.TryGetByName(targetStyle, out ISceneRenderer renderer))
+        {
+            throw new ArgumentException($"Unknown style '{targetStyle}'.");
+        }
+
+        PalettePreset palette = presetArg is not null
+            ? PalettePreset.FromNameOrDefault(presetArg, renderer.StyleId)
+            : PalettePreset.FromNameOrDefault(null, renderer.StyleId);
+        LyricDocument doc = DemoFixtureV2.CreateDocument();
+
+        const int cols = 4;
+        const int rows = 3;
+        (int srcW, int srcH) = ParseSize(GetOption(args, "--size") ?? "1920x1080");
+        int tileW = Math.Max(160, srcW / cols);
+        int tileH = Math.Max(90, srcH / rows);
+        using OffscreenRenderTarget tileTarget = new(gpu, tileW, tileH, 1f);
+        byte[] tileBuf = new byte[tileW * tileH * 4];
+
+        var wb = new WriteableBitmap(cols * tileW, rows * tileH, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null);
+        for (int i = 0; i < DemoFixtureV2.CanonicalTimestamps.Length && i < 12; i++)
+        {
+            double t = DemoFixtureV2.CanonicalTimestamps[i];
+            AudioFrameMetrics m = DemoFixtureV2.EvaluateAudioMetrics(t);
+            var state = new SceneFrameState(
+                doc, t, false, tileTarget.WidthDip, tileTarget.HeightDip, 1f, 1f,
+                TextLayoutCache.DefaultFontFamily, palette, false, DemoFixture.DefaultDeterministicSeed,
+                m.Envelope, m.Transient, m.Bass, m.Mid, m.High, m.Rms, m.Beat, m.BuildAmount, m.DropIntensity, m.IsDropActive, m.Section, m.SectionProgress);
+            compositor.RenderFrame(tileTarget.TargetBitmap, renderer, in state, StageLayerMode.Together, StageBackgroundMode.OpaqueStage, PerimeterLightOptions.Standard);
+
+            // Stamp crisp corner timestamp label (K01..K12) on QA contact-sheet tile (§3.2 #2)
+            Vortice.Direct2D1.ID2D1DeviceContext labelDc = gpu.D2DContext;
+            labelDc.Target = tileTarget.TargetBitmap;
+            labelDc.SetDpi(96f, 96f);
+            labelDc.Transform = System.Numerics.Matrix3x2.Identity;
+            labelDc.BeginDraw();
+            try
+            {
+                string label = $"K{i + 1:00} ({t:0.#}s)";
+                float labelSize = MathF.Max(10f, tileH * 0.036f);
+                (Vortice.DirectWrite.IDWriteTextLayout lblLayout, TextMeasurement lm) = compositor.TextCache.GetMeasuredLayout(
+                    label, "Space Grotesk", labelSize, tileW * 0.5f, labelSize * 2f,
+                    Vortice.DirectWrite.FontWeight.SemiBold, wordWrapping: Vortice.DirectWrite.WordWrapping.NoWrap);
+                var pillRect = new Vortice.Mathematics.Rect(8f, 8f, lm.WidthDip + 12f, lm.HeightDip + 5f);
+                using var pillBg = labelDc.CreateSolidColorBrush(new Vortice.Mathematics.Color4(0.02f, 0.02f, 0.04f, 0.72f));
+                using var lblFg = labelDc.CreateSolidColorBrush(new Vortice.Mathematics.Color4(0.86f, 0.89f, 0.96f, 0.88f));
+                labelDc.FillRoundedRectangle(new Vortice.Direct2D1.RoundedRectangle { Rect = pillRect, RadiusX = 4f, RadiusY = 4f }, pillBg);
+                labelDc.DrawTextLayout(new System.Numerics.Vector2(14f, 10f), lblLayout, lblFg);
+            }
+            finally
+            {
+                labelDc.EndDraw();
+                labelDc.Target = null;
+            }
+
+            tileTarget.CopyBgraPixels(tileBuf);
+
+            int r = i / cols;
+            int c = i % cols;
+            wb.WritePixels(new Int32Rect(c * tileW, r * tileH, tileW, tileH), tileBuf, tileW * 4, 0);
+        }
+
+        string fullOut = Path.GetFullPath(output);
+        Directory.CreateDirectory(Path.GetDirectoryName(fullOut)!);
+        var encoder = new PngBitmapEncoder();
+        encoder.Frames.Add(BitmapFrame.Create(wb));
+        using FileStream fs = File.Create(fullOut);
+        encoder.Save(fs);
         return 0;
     }
 
@@ -452,13 +623,24 @@ public static class Program
 
         using GpuRenderDevice gpu = new();
         using StageCompositor compositor = new(gpu);
+        compositor.PostChain.EnableTonemap = !HasFlag(args, "--no-tonemap");
         SceneRegistry registry = new();
 
         string? styleArg = GetOption(args, "--style");
         ISceneRenderer? renderer = null;
         StyleId styleHint = StyleId.Constellation;
 
-        if (!lightOnly)
+        if (string.Equals(styleArg, "foundations", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(styleArg, "palettesampler", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(styleArg, "palette-sampler", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!registry.TryGetByName(styleArg!, out renderer))
+            {
+                throw new InvalidOperationException($"Diagnostic style '{styleArg}' not found.");
+            }
+            styleHint = renderer.StyleId;
+        }
+        else if (!lightOnly)
         {
             string targetStyle = styleArg ?? "constellation";
             if (!SceneRegistry.TryParseStyleId(targetStyle, out styleHint))
@@ -478,14 +660,15 @@ public static class Program
             styleHint = parsedHint;
         }
 
-        string? presetArg = GetOption(args, "--preset");
+        string? presetArg = GetOption(args, "--preset") ?? GetOption(args, "--palette");
+        bool demoV2 = HasFlag(args, "--demo-v2");
         PalettePreset palette = presetArg is not null
             ? PalettePreset.FromNameOrDefault(presetArg, styleHint)
             : (calibration ? PalettePreset.ConstellationCalibration : PalettePreset.FromNameOrDefault(null, styleHint));
 
         LyricDocument document = calibration
             ? DemoFixture.CreateCalibrationDocument()
-            : DemoFixture.CreateDemoDocument();
+            : (demoV2 ? DemoFixtureV2.CreateDocument() : DemoFixture.CreateDemoDocument());
 
         PerimeterLightOptions lightOptions = ParseLightOptions(args);
         StageLayerMode layerMode = lightOnly
@@ -541,6 +724,7 @@ public static class Program
 
         using GpuRenderDevice gpu = new();
         using StageCompositor compositor = new(gpu);
+        compositor.PostChain.EnableTonemap = !HasFlag(args, "--no-tonemap");
         SceneRegistry registry = new();
 
         string styleArg = GetOption(args, "--style") ?? "constellation";
@@ -698,6 +882,73 @@ public static class Program
         }
 
         return uint.TryParse(span, NumberStyles.Integer, CultureInfo.InvariantCulture, out uint u) ? u : fallback;
+    }
+
+    private static void CaptureFullscreenHudStill(string outputPngPath)
+    {
+        using var gpu = new GpuRenderDevice();
+        using var compositor = new StageCompositor(gpu);
+        var registry = new SceneRegistry();
+        ISceneRenderer scene = registry.GetRequired(StyleId.Constellation);
+        LyricDocument doc = DemoFixtureV2.CreateDocument();
+        const double t = 66.0;
+        AudioFrameMetrics audio = DemoFixtureV2.EvaluateAudioMetrics(t);
+
+        SceneFrameState state = new(
+            Document: doc,
+            TimeSeconds: t,
+            IsPaused: false,
+            WidthDip: 1920f,
+            HeightDip: 1080f,
+            DpiScale: 1f,
+            TextSizeScale: 1f,
+            FontFamilyName: "Inter",
+            Palette: PalettePreset.MidnightEmber,
+            ReducedMotion: false,
+            DeterministicSeed: DemoFixture.DefaultDeterministicSeed,
+            AudioEnvelope: audio.Envelope,
+            AudioTransient: audio.Transient,
+            Bass: audio.Bass,
+            Mid: audio.Mid,
+            High: audio.High,
+            Rms: audio.Rms,
+            Beat: audio.Beat,
+            BuildAmount: audio.BuildAmount,
+            DropIntensity: audio.DropIntensity,
+            IsDropActive: audio.IsDropActive,
+            Section: audio.Section,
+            SectionProgress: audio.SectionProgress);
+
+        using var target = new OffscreenRenderTarget(gpu, 1920, 1080, 1f);
+        compositor.RenderFrame(target.TargetBitmap, scene, in state, StageLayerMode.Together, StageBackgroundMode.OpaqueStage, PerimeterLightOptions.Standard);
+
+        // Draw exact Direct2D Fullscreen HUD bar + one-time Esc hint on the same D2D surface!
+        var ctx = gpu.D2DContext;
+        ctx.Target = target.TargetBitmap;
+        ctx.SetDpi(96f, 96f);
+        ctx.Transform = System.Numerics.Matrix3x2.Identity;
+        ctx.BeginDraw();
+        try
+        {
+            Span<Vortice.Mathematics.Rect> rects = stackalloc Vortice.Mathematics.Rect[4];
+            DirectCompositionOutputSurface.DrawImmersiveHudBar(
+                ctx, gpu.WriteFactory, compositor.TextCache, in state,
+                hudFade: 1.0f, escHintAlpha: 0.95f, activeStyleName: "Constellation", lightOn: true, rects);
+        }
+        finally
+        {
+            ctx.EndDraw();
+            ctx.Target = null;
+        }
+
+        byte[] bgra = new byte[1920 * 1080 * 4];
+        target.CopyBgraPixels(bgra);
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outputPngPath))!);
+        var bmp = BitmapSource.Create(1920, 1080, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null, bgra, 1920 * 4);
+        var enc = new PngBitmapEncoder();
+        enc.Frames.Add(BitmapFrame.Create(bmp));
+        using var fs = new FileStream(Path.GetFullPath(outputPngPath), FileMode.Create, FileAccess.Write, FileShare.Read);
+        enc.Save(fs);
     }
 
     private static void PrintHelp()

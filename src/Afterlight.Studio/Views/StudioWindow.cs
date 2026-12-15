@@ -1,69 +1,101 @@
 using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
+using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shell;
 using System.Windows.Threading;
 using Afterlight.Core;
 using Afterlight.Display;
 using Afterlight.Rendering.Lighting;
+using Afterlight.Studio.Controls;
 using Afterlight.Studio.Models;
 using Afterlight.Studio.ViewModels;
 
 namespace Afterlight.Studio.Views;
 
 /// <summary>
-/// Resizable native Windows Studio window (~1060x680 default, clamped cleanly to 1366x768@100%
-/// and 1920x1080@150% = 1280x720 DIPs) with live Direct2D GPU preview, top-center slim grouped
-/// controls, bottom-left editorial serif header, and responsive 13-style gallery.
+/// Redesigned Part III Lumn/Verci atmospheric Studio window (Bible U1–U9):
+/// - Custom WindowChrome with deep-obsidian Bg0 (#050608), 48 px Top Bar, 16:9 Preview Stage with
+///   pre-rendered 900 ms crossfading ambient spill (zero BlurEffect), 13 untruncated StyleCards
+///   updating round-robin at 12 fps, 340 px 6-tab glass Inspector (slide-over drawer &lt; 1040 DIP),
+///   and 64 px Now Playing transport + seek bar.
+/// - Fits cleanly with zero clipping at 1366×768 @ 100% and 1920×1080 @ 150% (1280×720 DIP canvas).
+/// - Releases all GPU/UI thumbnails cleanly on close for Stage 1B low-RAM tray residency.
 /// </summary>
 public sealed class StudioWindow : Window
 {
+    private const double CompactDrawerThresholdDip = 1040.0;
+    private static readonly string[] InspectorTabLabels = ["Style", "Type", "Color", "Light", "Screens", "Looks"];
+
     private readonly StudioViewModel _vm;
     private readonly bool _ownsVm;
     private readonly DispatcherTimer _renderTimer;
+    private readonly DispatcherTimer _toastTimer;
     private int _frameTickCounter;
-    private bool _allowPermanentClose;
+    private bool _isCompactDrawerOpen;
+    private bool _isCompactMode;
 
+    // Ambient spill + preview stage
+    private readonly AmbientSpillCanvas _ambientSpill;
     private readonly Image _previewStageImage;
-    private readonly Border _previewBackdropTint;
-    private readonly TextBlock _familyText;
-    private readonly TextBlock _editorialTitleText;
-    private readonly TextBlock _descriptionText;
-    private readonly Button _selectButton;
-    private readonly Button _pinButton;
-    private readonly TextBlock _statusBadgeText;
-    private readonly Button _showLyricsTopButton;
-    private readonly StackPanel _paginationDotsPanel;
-    private readonly WrapPanel _galleryWrapPanel;
-    private readonly Border _popoverHostContainer;
-    private readonly Dictionary<StyleId, TileUiElements> _tileElements = [];
+    private readonly TextBlock _stageStyleTitle;
+    private readonly TextBlock _stageStyleDesc;
+    private readonly PillButton _stageSelectBtn;
+    private readonly PillButton _stagePinBtn;
+    private readonly ToastBanner _toastBanner;
 
-    // Responsive top-bar buttons (collapse lower-priority items on narrow widths < 960 DIPs)
-    private readonly Button _aestheticsTopBtn;
-    private readonly Button _lightingTopBtn;
-    private readonly Button _spotifyTopBtn;
-    private readonly Button _appleMusicTopBtn;
-    private readonly Button _overflowTopBtn;
-    private readonly Button _pickScreenBanner;
+    // Top bar
+    private readonly StatusDot _sourceDot;
+    private readonly TextBlock _sourceLineText;
+    private readonly PillButton _showLyricsBtn;
+    private readonly FullscreenButton _fullscreenBtn;
+    private readonly PillButton _drawerToggleBtn;
+    private readonly PillButton _pickScreenBanner;
+
+    // Style rail (13 untruncated 176x128 cards)
+    private readonly ScrollViewer _styleRailScroll;
+    private readonly StackPanel _styleRailStack;
+    private readonly Dictionary<StyleId, StyleCardUi> _styleCards = [];
+
+    // Right 340 px Inspector (or slide-over drawer < 1040 DIP)
+    private readonly ColumnDefinition _inspectorColumn;
+    private readonly Border _inspectorHost;
+    private readonly TabStrip _inspectorTabs;
+    private readonly Border _inspectorContentHost;
+    private readonly TranslateTransform _inspectorSlideY = new();
+    private StudioInspectorFactory.InspectorLiveHandles _liveHandles = new(null, null, null, null);
+
+    // Floating popovers (Spotify / Apple Music / Sources / About)
+    private readonly Border _popoverHostContainer;
+
+    // Now Playing footer (64 px)
+    private readonly Image _coverArtImage;
+    private readonly TextBlock _nowTitleText;
+    private readonly TextBlock _nowArtistText;
+    private readonly TransportControls _transport;
+    private readonly SeekBar _seekBar;
+    private readonly TextBlock _clockText;
 
     public StudioWindow(StudioViewModel? viewModel = null, bool ownsViewModel = false)
     {
         _vm = viewModel ?? new StudioViewModel();
         _ownsVm = ownsViewModel;
         DataContext = _vm;
+        StudioTheme.AttachTokens(this);
 
         Title = "Afterlight";
-        Background = StudioTheme.WindowBg;
-        Foreground = StudioTheme.TextPrimary;
-        MinWidth = 820;
-        MinHeight = 540;
+        Background = StudioTheme.Bg0;
+        Foreground = StudioTheme.Text1;
+        MinWidth = 960;
+        MinHeight = 600;
         UseLayoutRounding = true;
         SnapsToDevicePixels = true;
 
-        // Apply work-area clamped initial placement via StudioWindowPlacementPolicy
         StudioPlacementResult initialPlacement = _vm.DisplayRouting.CurrentStudioPlacement;
         Width = initialPlacement.BoundsDip.Width;
         Height = initialPlacement.BoundsDip.Height;
@@ -75,13 +107,12 @@ public sealed class StudioWindow : Window
         }
         ShowInTaskbar = _vm.ShowStudioInTaskbar;
 
-        // Preserve native Windows resize, Aero snap, drag, minimize, maximize & close behavior
         WindowChrome.SetWindowChrome(this, new WindowChrome
         {
-            CaptionHeight = 32,
+            CaptionHeight = 48,
             ResizeBorderThickness = new Thickness(6),
             GlassFrameThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(0),
+            CornerRadius = new CornerRadius(12),
             UseAeroCaptionButtons = false
         });
 
@@ -89,423 +120,192 @@ public sealed class StudioWindow : Window
         {
             MessageBoxResult res = MessageBox.Show(
                 this,
-                $"Enter opaque black Fullscreen stage on your main display ({item.FriendlyName})?\n\nTip: Click-through overlay lets you keep using your apps underneath; press Escape at any time to exit Fullscreen.",
-                "Afterlight — Fullscreen on Main Display",
+                $"Enter opaque black Fullscreen stage on your main display ({item.FriendlyName})?\n\nPress Esc at any time to exit Fullscreen.",
+                "Afterlight — Fullscreen",
                 MessageBoxButton.OKCancel,
                 MessageBoxImage.Question);
             return res == MessageBoxResult.OK;
         };
 
-        // Root layout: [0] Slim 32px native caption strip, [1] ~62% Preview Stage, [2] ~38% All styles gallery
-        Grid rootGrid = new() { Background = StudioTheme.WindowBg };
-        rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(32) });
-        rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(6.1, GridUnitType.Star) });
-        rootGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(3.9, GridUnitType.Star), MinHeight = 205 });
+        // ==================== ROOT CANVAS (U2) ====================
+        Grid rootShell = new() { Background = StudioTheme.Bg0, ClipToBounds = true };
 
-        // Row 0: Native caption bar with wordmark + Windows minimize/maximize/close buttons
-        rootGrid.Children.Add(BuildTitleCaptionBar());
+        // Pre-rendered low-res album ambient light spill behind preview & glass panels
+        _ambientSpill = new AmbientSpillCanvas();
+        rootShell.Children.Add(_ambientSpill);
 
-        // Row 1: Upper Preview Stage (~upper two thirds)
-        Grid previewOuter = new() { Margin = new Thickness(14, 2, 14, 6) };
-        Grid.SetRow(previewOuter, 1);
+        Grid chromeGrid = new();
+        chromeGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(48) });   // Top Bar 48
+        chromeGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // Main Stage + Inspector
+        chromeGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(64) });   // Now Playing 64
 
-        _previewBackdropTint = new Border
-        {
-            CornerRadius = new CornerRadius(16),
-            BorderBrush = StudioTheme.BorderSubtle,
-            BorderThickness = new Thickness(1),
-            ClipToBounds = true,
-            Background = CreateDirectionalPreviewBrush(_vm.EvaluateEffectivePalette(5.9))
-        };
+        // -------------------- ROW 0: TOP BAR (48 px) --------------------
+        (_sourceDot, _sourceLineText, _pickScreenBanner, _drawerToggleBtn, _showLyricsBtn, _fullscreenBtn) = BuildTopBar(out UIElement topBar);
+        chromeGrid.Children.Add(topBar);
 
-        Grid stageLayers = new();
+        // -------------------- ROW 1: MAIN WORKSPACE (Stage + Rail | Inspector 340) --------------------
+        Grid mainGrid = new() { Margin = new Thickness(14, 4, 14, 8) };
+        Grid.SetRow(mainGrid, 1);
+        mainGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        _inspectorColumn = new ColumnDefinition { Width = new GridLength(348) };
+        mainGrid.ColumnDefinitions.Add(_inspectorColumn);
 
-        _previewStageImage = new Image
-        {
-            Stretch = Stretch.UniformToFill,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        RenderOptions.SetBitmapScalingMode(_previewStageImage, BitmapScalingMode.HighQuality);
-        stageLayers.Children.Add(_previewStageImage);
+        // Left column: Preview Stage (star) + Style Rail (148 px)
+        Grid leftCol = new() { Margin = new Thickness(0, 0, 12, 0) };
+        leftCol.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star), MinHeight = 260 });
+        leftCol.RowDefinitions.Add(new RowDefinition { Height = new GridLength(148) });
 
-        // Directional bottom vignette fading cleanly to ink black behind editorial serif title
-        Border bottomScrim = new()
-        {
-            IsHitTestVisible = false,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Height = 165,
-            Background = new LinearGradientBrush(
-                Color.FromArgb(0, 5, 6, 9),
-                Color.FromArgb(236, 5, 6, 9),
-                new Point(0.5, 0.0),
-                new Point(0.5, 1.0))
-        };
-        stageLayers.Children.Add(bottomScrim);
+        (_previewStageImage, _stageStyleTitle, _stageStyleDesc, _stageSelectBtn, _stagePinBtn, _toastBanner) = BuildPreviewStage(out UIElement stageCard);
+        leftCol.Children.Add(stageCard);
 
-        // Top floating controls: Center grouped [Size | Font | Screen | Aesthetics] + [Lighting]; Right [Status | Spotify | Apple Music | Show lyrics]
-        Grid topOverlayBar = new()
-        {
-            VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(14, 12, 14, 0)
-        };
-        topOverlayBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Auto) });
-        topOverlayBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        topOverlayBar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Auto) });
+        (_styleRailScroll, _styleRailStack) = BuildStyleRail(out UIElement railHost);
+        Grid.SetRow(railHost, 1);
+        leftCol.Children.Add(railHost);
 
-        // Top-left subtle First-Use multi-monitor prompt pill ONLY when ShouldPromptForScreenSelection is true (strictly hidden on 1 display!)
-        _pickScreenBanner = StudioTheme.CreatePillButton(
-            "Choose display ▾",
-            "Choose target display for lyrics and lighting",
-            _vm.TogglePopoverCommand,
-            StudioPopoverKind.Screen,
-            cornerRadius: 12,
-            padding: new Thickness(10, 5, 10, 5),
-            fontSize: 11.5);
-        _pickScreenBanner.Visibility = _vm.ShouldPromptForScreenSelection ? Visibility.Visible : Visibility.Collapsed;
-        Grid.SetColumn(_pickScreenBanner, 0);
-        topOverlayBar.Children.Add(_pickScreenBanner);
+        mainGrid.Children.Add(leftCol);
 
-        // Top-center grouped slim pill + adjacent Lighting pill
-        StackPanel centerControls = new()
-        {
-            Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Center
-        };
-        Grid.SetColumn(centerControls, 1);
+        // Right column: 340 px Glass Inspector (collapses to slide-over drawer < 1040 DIP)
+        (_inspectorHost, _inspectorTabs, _inspectorContentHost) = BuildInspectorPanel();
+        Grid.SetColumn(_inspectorHost, 1);
+        mainGrid.Children.Add(_inspectorHost);
 
-        Border groupedBar = new()
-        {
-            Background = StudioTheme.FrozenBrush(15, 18, 26, 232),
-            BorderBrush = StudioTheme.BorderStrong,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(15),
-            Padding = new Thickness(3, 2, 3, 2)
-        };
-        StackPanel groupedInner = new() { Orientation = Orientation.Horizontal };
-        groupedInner.Children.Add(CreateTopBarTabButton("Size", "Text size and motion settings", StudioPopoverKind.Size));
-        groupedInner.Children.Add(CreateTopBarTabButton("Font", "Typeface personality settings", StudioPopoverKind.Font));
-        groupedInner.Children.Add(CreateTopBarTabButton("Screen", "Screen selection and overlay routing", StudioPopoverKind.Screen));
-        _aestheticsTopBtn = CreateTopBarTabButton("Aesthetics", "Colors and presets", StudioPopoverKind.Aesthetics);
-        groupedInner.Children.Add(_aestheticsTopBtn);
-        groupedBar.Child = groupedInner;
-        centerControls.Children.Add(groupedBar);
-
-        _lightingTopBtn = StudioTheme.CreatePillButton(
-            "Lighting",
-            "Perimeter edge lighting controls",
-            _vm.TogglePopoverCommand,
-            StudioPopoverKind.Lighting,
-            cornerRadius: 15,
-            padding: new Thickness(12, 5, 12, 5),
-            fontSize: 12);
-        _lightingTopBtn.Margin = new Thickness(7, 0, 0, 0);
-        centerControls.Children.Add(_lightingTopBtn);
-
-        _overflowTopBtn = StudioTheme.CreatePillButton(
-            "More ⋯",
-            "More Studio controls",
-            _vm.TogglePopoverCommand,
-            StudioPopoverKind.Overflow,
-            cornerRadius: 15,
-            padding: new Thickness(10, 5, 10, 5),
-            fontSize: 12);
-        _overflowTopBtn.Margin = new Thickness(7, 0, 0, 0);
-        _overflowTopBtn.Visibility = Visibility.Collapsed;
-        centerControls.Children.Add(_overflowTopBtn);
-
-        topOverlayBar.Children.Add(centerControls);
-
-        // Top-right status badge + Spotify + Apple Music + one-click Show lyrics CTA
-        StackPanel rightControls = new()
-        {
-            Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        Grid.SetColumn(rightControls, 2);
-
-        Border statusPill = new()
-        {
-            Background = StudioTheme.FrozenBrush(15, 18, 26, 224),
-            BorderBrush = StudioTheme.BorderSubtle,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(9, 4, 9, 4),
-            Margin = new Thickness(0, 0, 6, 0),
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        StackPanel statusInner = new() { Orientation = Orientation.Horizontal };
-        statusInner.Children.Add(new Border
-        {
-            Width = 6,
-            Height = 6,
-            CornerRadius = new CornerRadius(3),
-            Background = StudioTheme.AccentCoral,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 6, 0)
-        });
-        _statusBadgeText = new TextBlock
-        {
-            Text = _vm.StudioStatusBadgeText,
-            FontFamily = StudioTheme.UiSansFont,
-            FontSize = 11.2,
-            FontWeight = FontWeights.Medium,
-            Foreground = StudioTheme.TextSecondary,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        AutomationProperties.SetName(_statusBadgeText, "Playback and lyric timing status");
-        statusInner.Children.Add(_statusBadgeText);
-        statusPill.Child = statusInner;
-        rightControls.Children.Add(statusPill);
-
-        _spotifyTopBtn = StudioTheme.CreatePillButton("Spotify", "Spotify session status and timing nudge",
-            _vm.TogglePopoverCommand, StudioPopoverKind.Spotify, cornerRadius: 14, padding: new Thickness(10, 5, 10, 5), fontSize: 11.5);
-        _spotifyTopBtn.Margin = new Thickness(0, 0, 5, 0);
-        rightControls.Children.Add(_spotifyTopBtn);
-
-        _appleMusicTopBtn = StudioTheme.CreatePillButton("Apple Music", "Apple Music session status and timing nudge",
-            _vm.TogglePopoverCommand, StudioPopoverKind.AppleMusic, cornerRadius: 14, padding: new Thickness(10, 5, 10, 5), fontSize: 11.5);
-        _appleMusicTopBtn.Margin = new Thickness(0, 0, 6, 0);
-        rightControls.Children.Add(_appleMusicTopBtn);
-
-        _showLyricsTopButton = StudioTheme.CreatePillButton(
-            _vm.ShowLyricsButtonLabel,
-            "Toggle live lyrics and edge light presentation",
-            _vm.ToggleShowPresentationCommand,
-            isPrimaryLight: true,
-            cornerRadius: 14,
-            padding: new Thickness(12, 5, 12, 5),
-            fontSize: 11.8);
-        rightControls.Children.Add(_showLyricsTopButton);
-
-        topOverlayBar.Children.Add(rightControls);
-        stageLayers.Children.Add(topOverlayBar);
-
-        // Opposite preview edges: unobtrusive Previous / Next chevrons
-        Button prevChevron = StudioTheme.CreatePillButton("‹", "Previous lyric style", _vm.PreviousStyleCommand,
-            cornerRadius: 16, padding: new Thickness(10, 4, 10, 6), fontSize: 18);
-        prevChevron.HorizontalAlignment = HorizontalAlignment.Left;
-        prevChevron.VerticalAlignment = VerticalAlignment.Center;
-        prevChevron.Margin = new Thickness(12, 0, 0, 0);
-        prevChevron.Opacity = 0.78;
-        stageLayers.Children.Add(prevChevron);
-
-        Button nextChevron = StudioTheme.CreatePillButton("›", "Next lyric style", _vm.NextStyleCommand,
-            cornerRadius: 16, padding: new Thickness(10, 4, 10, 6), fontSize: 18);
-        nextChevron.HorizontalAlignment = HorizontalAlignment.Right;
-        nextChevron.VerticalAlignment = VerticalAlignment.Center;
-        nextChevron.Margin = new Thickness(0, 0, 12, 0);
-        nextChevron.Opacity = 0.78;
-        stageLayers.Children.Add(nextChevron);
-
-        // Bottom-left anchored family label, 40 DIP editorial serif title, short description, Select & Pin
-        StackPanel bottomLeftAnchor = new()
-        {
-            HorizontalAlignment = HorizontalAlignment.Left,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(22, 0, 220, 16),
-            MaxWidth = 540
-        };
-
-        _familyText = new TextBlock
-        {
-            Text = _vm.PreviewFamilyUpper,
-            FontFamily = StudioTheme.UiSansFont,
-            FontSize = 10.5,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = StudioTheme.TextMuted,
-            Margin = new Thickness(1, 0, 0, 1)
-        };
-        bottomLeftAnchor.Children.Add(_familyText);
-
-        _editorialTitleText = new TextBlock
-        {
-            Text = _vm.PreviewTitle,
-            FontFamily = new FontFamily(_vm.EditorialTitleFontFamily),
-            FontSize = 40,
-            FontWeight = FontWeights.Normal,
-            Foreground = StudioTheme.TextPrimary,
-            Margin = new Thickness(0, -3, 0, 3)
-        };
-        bottomLeftAnchor.Children.Add(_editorialTitleText);
-
-        _descriptionText = new TextBlock
-        {
-            Text = _vm.PreviewDescription,
-            FontFamily = StudioTheme.UiSansFont,
-            FontSize = 12.2,
-            Foreground = StudioTheme.TextSecondary,
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(1, 0, 0, 10)
-        };
-        bottomLeftAnchor.Children.Add(_descriptionText);
-
-        StackPanel actionRow = new() { Orientation = Orientation.Horizontal };
-        _selectButton = StudioTheme.CreatePillButton(
-            _vm.SelectButtonText,
-            "Apply previewed style to live display",
-            _vm.SelectPreviewedStyleCommand,
-            isPrimaryLight: !_vm.IsPreviewedAlreadyApplied,
-            cornerRadius: 15,
-            padding: new Thickness(18, 6, 18, 6),
-            fontSize: 12.5);
-        actionRow.Children.Add(_selectButton);
-
-        _pinButton = StudioTheme.CreatePillButton(
-            _vm.IsPreviewedPinned ? "★ Pinned" : "☆ Pin",
-            "Pin or unpin style in system tray",
-            _vm.TogglePinPreviewedStyleCommand,
-            cornerRadius: 15,
-            padding: new Thickness(12, 6, 12, 6),
-            fontSize: 12.0);
-        _pinButton.Margin = new Thickness(8, 0, 0, 0);
-        actionRow.Children.Add(_pinButton);
-
-        bottomLeftAnchor.Children.Add(actionRow);
-        stageLayers.Children.Add(bottomLeftAnchor);
-
-        // Bottom-center tiny pagination dots
-        _paginationDotsPanel = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Bottom,
-            Margin = new Thickness(0, 0, 0, 12)
-        };
-        RebuildPaginationDots();
-        stageLayers.Children.Add(_paginationDotsPanel);
-
-        _previewBackdropTint.Child = stageLayers;
-        previewOuter.Children.Add(_previewBackdropTint);
-        rootGrid.Children.Add(previewOuter);
-
-        // Row 2: Black "All styles" gallery section with responsive 13-style tile grid
-        Grid gallerySection = new() { Margin = new Thickness(16, 0, 16, 10) };
-        Grid.SetRow(gallerySection, 2);
-        gallerySection.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        gallerySection.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-
-        DockPanel galleryHeader = new() { Margin = new Thickness(2, 0, 2, 6) };
-        StackPanel rightGalleryTools = new() { Orientation = Orientation.Horizontal };
-        DockPanel.SetDock(rightGalleryTools, Dock.Right);
-
-        Button playerBtn = StudioTheme.CreatePillButton("Album Player", "Open compact and motion-art Album Player",
-            _vm.OpenAlbumPlayerCommand, cornerRadius: 11, padding: new Thickness(10, 3, 10, 3), fontSize: 11.2);
-        rightGalleryTools.Children.Add(playerBtn);
-        galleryHeader.Children.Add(rightGalleryTools);
-
-        StackPanel leftGalleryTitle = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        leftGalleryTitle.Children.Add(new TextBlock
-        {
-            Text = "All styles",
-            FontFamily = StudioTheme.UiSansFont,
-            FontSize = 14.0,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = StudioTheme.TextPrimary
-        });
-        leftGalleryTitle.Children.Add(new TextBlock
-        {
-            Text = $" · {_vm.StyleTiles.Count} scenes",
-            FontFamily = StudioTheme.UiSansFont,
-            FontSize = 12.0,
-            Foreground = StudioTheme.TextMuted,
-            VerticalAlignment = VerticalAlignment.Center
-        });
-        galleryHeader.Children.Add(leftGalleryTitle);
-        gallerySection.Children.Add(galleryHeader);
-
-        _galleryWrapPanel = new WrapPanel
-        {
-            Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Left
-        };
-        PopulateGalleryTiles();
-
-        ScrollViewer galleryScroller = new()
-        {
-            Content = _galleryWrapPanel,
-            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Focusable = false,
-            Resources = StudioTheme.CreateMinimalScrollViewerResources()
-        };
-        Grid.SetRow(galleryScroller, 1);
-        gallerySection.Children.Add(galleryScroller);
-
-        rootGrid.Children.Add(gallerySection);
-
-        // Floating popover host layer spanning the full Studio window below the top control bar (never clipped by preview height!)
+        // Popover overlay container (Spotify / Apple Music / Sources / About)
         _popoverHostContainer = new Border
         {
-            HorizontalAlignment = HorizontalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Right,
             VerticalAlignment = VerticalAlignment.Top,
-            Margin = new Thickness(24, 82, 24, 14),
+            Margin = new Thickness(16, 6, 16, 16),
             Visibility = Visibility.Collapsed
         };
-        Grid.SetRow(_popoverHostContainer, 0);
-        Grid.SetRowSpan(_popoverHostContainer, 3);
-        Panel.SetZIndex(_popoverHostContainer, 50);
-        rootGrid.Children.Add(_popoverHostContainer);
+        Grid.SetColumnSpan(_popoverHostContainer, 2);
+        Panel.SetZIndex(_popoverHostContainer, 40);
+        mainGrid.Children.Add(_popoverHostContainer);
 
-        Content = rootGrid;
+        chromeGrid.Children.Add(mainGrid);
 
-        // Render Frame 1 synchronously BEFORE Show returns so the very first visible frame is Constellation on ink black!
-        RenderPreviewOnce();
+        // -------------------- ROW 2: NOW PLAYING FOOTER (64 px) --------------------
+        (_coverArtImage, _nowTitleText, _nowArtistText, _transport, _seekBar, _clockText) = BuildNowPlayingFooter(out UIElement footerBar);
+        Grid.SetRow(footerBar, 2);
+        chromeGrid.Children.Add(footerBar);
+
+        rootShell.Children.Add(chromeGrid);
+        Content = rootShell;
+
+        // Populate 13 StyleCards + active Inspector tab
+        BuildStyleCards();
+        RebuildInspectorTabContent(animate: false);
+
+        // Timers: live preview (30 fps playing / 200 ms paused) + 12 fps round-robin StyleCard updates
+        _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.2) };
+        _toastTimer.Tick += (_, _) => { _toastTimer.Stop(); _toastBanner.Hide(_vm.EffectiveReducedMotion); };
 
         _renderTimer = new DispatcherTimer(DispatcherPriority.Render)
         {
-            Interval = TimeSpan.FromMilliseconds(1000.0 / 60.0)
+            Interval = TimeSpan.FromMilliseconds(33)
         };
         _renderTimer.Tick += OnRenderTimerTick;
-        _renderTimer.Start();
 
         _vm.PropertyChanged += OnViewModelPropertyChanged;
         _vm.DisplayRouting.StudioPlacementChanged += OnStudioPlacementRescued;
+        SourceInitialized += OnSourceInitialized;
         SizeChanged += OnWindowSizeChanged;
         LocationChanged += OnWindowBoundsPersisted;
         StateChanged += OnWindowStateChanged;
         PreviewKeyDown += OnWindowPreviewKeyDown;
-        UpdateCompactOverflowVisibility(Width);
+
+        UpdateResponsiveLayout(Width);
+        SyncAllHeaderAndFooterBindings();
+        _vm.EnsureGalleryThumbnailsGenerated();
+        SyncStyleCardStates();
+        RenderPreviewOnce();
+        _renderTimer.Start();
     }
 
-    public StudioViewModel ViewModel => _vm;
-
-    /// <summary>
-    /// True only when multiple unconfigured displays are connected on first use; strictly false on 1-display setups.
-    /// </summary>
     public bool IsChooseDisplayBannerVisible => _pickScreenBanner.Visibility == Visibility.Visible;
 
-    /// <summary>
-    /// Allows true shutdown teardown when Quit is invoked (otherwise closing Studio while a show is active hides to tray).
-    /// </summary>
+    public InspectorTab ActiveInspectorTab
+    {
+        get => _vm.ActiveInspectorTab;
+        set
+        {
+            _vm.ActiveInspectorTab = value;
+            _inspectorTabs.SelectIndex((int)value, animate: false);
+            RebuildInspectorTabContent(animate: false);
+        }
+    }
+
+    public void SetCompactDrawerOpen(bool open)
+    {
+        _isCompactDrawerOpen = open;
+        UpdateResponsiveLayout(ActualWidth > 100 ? ActualWidth : Width);
+    }
+
+    public void ShowToast(string message)
+    {
+        _toastBanner.ShowMessage(message, _vm.EffectiveReducedMotion);
+        _toastTimer.Stop();
+        _toastTimer.Start();
+    }
+
     public void ClosePermanently()
     {
-        _allowPermanentClose = true;
+        _renderTimer.Stop();
+        _toastTimer.Stop();
         Close();
     }
 
     public void RenderDeterministicSnapshotAt(double demoTimeSeconds)
     {
         _vm.DisplayRouting.SharedClock.Seek(demoTimeSeconds);
+        _vm.EnsureGalleryThumbnailsGenerated();
+        SyncStyleCardStates();
+        SyncAllHeaderAndFooterBindings();
+        SyncPlaybackClockReadout(_vm.DisplayRouting.SharedClock.Sample());
         RenderPreviewOnce();
+        UpdateResponsiveLayout(Width);
         UpdateLayout();
+    }
+
+    private void SyncPlaybackClockReadout(MediaClockSnapshot snap)
+    {
+        double dur = Math.Max(1.0, _vm.GetPreviewDocument().DurationSeconds);
+        _seekBar.UpdatePosition(snap.EffectiveLyricTimeSeconds, dur);
+        _clockText.Text = $"{SeekBar.FormatClock(snap.EffectiveLyricTimeSeconds)} / {SeekBar.FormatClock(dur)}";
+        _transport.SetPaused(snap.IsPaused);
+
+        if (_liveHandles.LevelMeter is not null)
+        {
+            var m = _vm.SampleFullAudioMetrics(snap.EffectiveLyricTimeSeconds, snap.IsPaused);
+            _liveHandles.LevelMeter.UpdateLevels(m.Bass, m.Mid, m.High, m.Rms, m.IsDrop, m.DropIntensity);
+        }
     }
 
     protected override void OnClosing(CancelEventArgs e)
     {
-        if (!_allowPermanentClose && _vm.IsShowActive)
-        {
-            // Closing Studio while a show is active keeps the tray and live presentation alive!
-            e.Cancel = true;
-            _renderTimer.Stop();
-            Hide();
-            return;
-        }
-
         _renderTimer.Stop();
+        _toastTimer.Stop();
+        _renderTimer.Tick -= OnRenderTimerTick;
         _vm.PropertyChanged -= OnViewModelPropertyChanged;
         _vm.DisplayRouting.StudioPlacementChanged -= OnStudioPlacementRescued;
+        SourceInitialized -= OnSourceInitialized;
+        SizeChanged -= OnWindowSizeChanged;
+        LocationChanged -= OnWindowBoundsPersisted;
+        StateChanged -= OnWindowStateChanged;
+        PreviewKeyDown -= OnWindowPreviewKeyDown;
+
+        // U8: release all Studio bitmaps/previews so closing to tray drops RAM cleanly (<60 MB)!
+        _previewStageImage.Source = null;
+        _coverArtImage.Source = null;
+        foreach (StyleCardUi card in _styleCards.Values)
+        {
+            card.Thumbnail.Source = null;
+        }
+        _styleCards.Clear();
+        _styleRailStack.Children.Clear();
+        _inspectorContentHost.Child = null;
+        _popoverHostContainer.Child = null;
+        _vm.ReleaseStudioUiResources();
+
         if (_ownsVm)
         {
             _vm.Dispose();
@@ -522,57 +322,510 @@ public sealed class StudioWindow : Window
         }
     }
 
-    private UIElement BuildTitleCaptionBar()
+    private (StatusDot, TextBlock, PillButton, PillButton, PillButton, FullscreenButton) BuildTopBar(out UIElement topBar)
     {
-        DockPanel bar = new()
+        Grid bar = new()
         {
-            Background = StudioTheme.WindowBg,
-            Margin = new Thickness(16, 0, 6, 0)
+            Background = Brushes.Transparent,
+            Margin = new Thickness(16, 0, 8, 0)
         };
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        bar.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        StackPanel winButtons = new() { Orientation = Orientation.Horizontal };
-        DockPanel.SetDock(winButtons, Dock.Right);
-        WindowChrome.SetIsHitTestVisibleInChrome(winButtons, true);
-
-        Button minBtn = CreateCaptionButton("—", "Minimize Studio", () => WindowState = WindowState.Minimized);
-        Button maxBtn = CreateCaptionButton("□", "Maximize or Restore Studio", () =>
-            WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized);
-        Button closeBtn = CreateCaptionButton("✕", "Close Studio", Close, isClose: true);
-
-        winButtons.Children.Add(minBtn);
-        winButtons.Children.Add(maxBtn);
-        winButtons.Children.Add(closeBtn);
-        bar.Children.Add(winButtons);
-
+        // Left: ◐ afterlight Instrument Serif wordmark
         StackPanel brand = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         brand.Children.Add(new TextBlock
         {
-            Text = "✦",
-            FontSize = 11,
-            Foreground = StudioTheme.FrozenBrush(216, 154, 162),
+            Text = "◐",
+            FontSize = 15,
+            Foreground = StudioTheme.Accent,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 6, 0)
+            Margin = new Thickness(0, 1, 7, 0)
         });
         brand.Children.Add(new TextBlock
         {
-            Text = "Afterlight",
-            FontFamily = StudioTheme.UiSansFont,
-            FontSize = 12.2,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = StudioTheme.TextSecondary,
-            VerticalAlignment = VerticalAlignment.Center
-        });
-        brand.Children.Add(new TextBlock
-        {
-            Text = $"  ·  {_vm.CurrentTrackTitle}",
-            FontFamily = StudioTheme.UiSansFont,
-            FontSize = 11.5,
-            Foreground = StudioTheme.TextMuted,
+            Text = "afterlight",
+            FontFamily = StudioTheme.WordmarkSerifFont,
+            FontSize = 22,
+            Foreground = StudioTheme.Text1,
             VerticalAlignment = VerticalAlignment.Center
         });
         bar.Children.Add(brand);
 
-        return bar;
+        // Center: Live source pill (● Spotify / Demo · Track — Artist)
+        Border sourcePill = new()
+        {
+            Background = StudioTheme.Glass,
+            BorderBrush = StudioTheme.Stroke,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(10, 4, 12, 4),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            MaxWidth = 420,
+            Cursor = Cursors.Hand
+        };
+        WindowChrome.SetIsHitTestVisibleInChrome(sourcePill, true);
+        StackPanel srcInner = new() { Orientation = Orientation.Horizontal };
+        StatusDot dot = new(StudioTheme.Ok, 7) { Margin = new Thickness(0, 0, 7, 0) };
+        TextBlock srcText = new()
+        {
+            FontFamily = StudioTheme.UiSansFont,
+            FontSize = 11.5,
+            Foreground = StudioTheme.Text2,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        srcInner.Children.Add(dot);
+        srcInner.Children.Add(srcText);
+        sourcePill.Child = srcInner;
+        sourcePill.MouseLeftButtonUp += (_, _) => _vm.TogglePopoverCommand.Execute(StudioPopoverKind.Sources);
+        Grid.SetColumn(sourcePill, 1);
+        bar.Children.Add(sourcePill);
+
+        // Right: [Choose display] [Inspector (compact)] [Show lyrics ◉] [⛶ Fullscreen]  – ▢ ×
+        StackPanel right = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        WindowChrome.SetIsHitTestVisibleInChrome(right, true);
+        Grid.SetColumn(right, 2);
+
+        PillButton pickScreen = new("Choose display", "Choose target display", PillButtonVariant.Glass, PillButtonSize.Sm28)
+        {
+            Margin = new Thickness(0, 0, 6, 0),
+            Visibility = _vm.ShouldPromptForScreenSelection ? Visibility.Visible : Visibility.Collapsed
+        };
+        pickScreen.Click += (_, _) => ActiveInspectorTab = InspectorTab.Screens;
+        right.Children.Add(pickScreen);
+
+        PillButton drawerBtn = new("Inspector", "Toggle inspector drawer", PillButtonVariant.Glass, PillButtonSize.Sm28, iconGlyph: "☰")
+        {
+            Margin = new Thickness(0, 0, 6, 0),
+            Visibility = Visibility.Collapsed
+        };
+        drawerBtn.Click += (_, _) => SetCompactDrawerOpen(!_isCompactDrawerOpen);
+        right.Children.Add(drawerBtn);
+
+        PillButton showLyrics = new(_vm.ShowLyricsButtonLabel, "Toggle live lyrics presentation", PillButtonVariant.Primary, PillButtonSize.Sm28, iconGlyph: "◉", command: _vm.ToggleShowPresentationCommand)
+        {
+            Margin = new Thickness(0, 0, 6, 0)
+        };
+        right.Children.Add(showLyrics);
+
+        FullscreenButton fs = new(_vm.ToggleFullscreenCommand) { Margin = new Thickness(0, 0, 10, 0) };
+        right.Children.Add(fs);
+
+        right.Children.Add(CreateCaptionButton("–", "Minimize Studio", () => WindowState = WindowState.Minimized));
+        right.Children.Add(CreateCaptionButton("▢", "Maximize or Restore Studio", () =>
+            WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized));
+        right.Children.Add(CreateCaptionButton("×", "Close Studio to tray", Close, isClose: true));
+
+        bar.Children.Add(right);
+        topBar = bar;
+        return (dot, srcText, pickScreen, drawerBtn, showLyrics, fs);
+    }
+
+    private (Image, TextBlock, TextBlock, PillButton, PillButton, ToastBanner) BuildPreviewStage(out UIElement stageHost)
+    {
+        Border stageFrame = new()
+        {
+            CornerRadius = new CornerRadius(20),
+            Background = StudioTheme.Bg0,
+            BorderBrush = StudioTheme.StrokeHi,
+            BorderThickness = new Thickness(1),
+            ClipToBounds = true,
+            Margin = new Thickness(0, 0, 0, 10)
+        };
+
+        Grid layers = new();
+
+        Image previewImg = new()
+        {
+            Stretch = Stretch.UniformToFill,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        RenderOptions.SetBitmapScalingMode(previewImg, BitmapScalingMode.HighQuality);
+        layers.Children.Add(previewImg);
+
+        // Subtle bottom scrim so stage controls stay legible over bright scenes
+        Border scrim = new()
+        {
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Height = 112,
+            IsHitTestVisible = false,
+            Background = StudioTheme.CreateFrozenGradient(
+                Color.FromArgb(0, 5, 6, 8),
+                Color.FromArgb(228, 5, 6, 8),
+                new Point(0.5, 0),
+                new Point(0.5, 1))
+        };
+        layers.Children.Add(scrim);
+
+        // Left / Right style-cycle arrows (◀ ▶)
+        IconButton prevArrow = new("◀", "Previous style", "Previous style", "←", diameter: 36, command: _vm.PreviousStyleCommand)
+        {
+            HorizontalAlignment = HorizontalAlignment.Left,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(14, 0, 0, 0)
+        };
+        IconButton nextArrow = new("▶", "Next style", "Next style", "→", diameter: 36, command: _vm.NextStyleCommand)
+        {
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 14, 0)
+        };
+        layers.Children.Add(prevArrow);
+        layers.Children.Add(nextArrow);
+
+        // Bottom caption bar: Style Name + one-line description | [Select] [Pin]
+        DockPanel bottomBar = new()
+        {
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(18, 0, 18, 14)
+        };
+
+        StackPanel ctaBtns = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Bottom };
+        DockPanel.SetDock(ctaBtns, Dock.Right);
+
+        PillButton selBtn = new("Select", "Select this style for live presentation", PillButtonVariant.Primary, PillButtonSize.Sm28, command: _vm.SelectPreviewedStyleCommand)
+        {
+            Margin = new Thickness(0, 0, 6, 0)
+        };
+        selBtn.Click += (_, _) => ShowToast($"Style: {_vm.PreviewTitle}");
+
+        PillButton pinBtn = new("Pin", "Pin style to tray quick list", PillButtonVariant.Glass, PillButtonSize.Sm28, iconGlyph: "☆", command: _vm.TogglePinPreviewedStyleCommand);
+        ctaBtns.Children.Add(selBtn);
+        ctaBtns.Children.Add(pinBtn);
+        bottomBar.Children.Add(ctaBtns);
+
+        StackPanel caption = new() { Margin = new Thickness(0, 0, 12, 0) };
+        TextBlock title = new()
+        {
+            FontFamily = StudioTheme.WordmarkSerifFont,
+            FontSize = 26,
+            Foreground = StudioTheme.Text1
+        };
+        TextBlock desc = new()
+        {
+            FontFamily = StudioTheme.UiSansFont,
+            FontSize = 11.5,
+            Foreground = StudioTheme.Text2,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        caption.Children.Add(title);
+        caption.Children.Add(desc);
+        bottomBar.Children.Add(caption);
+        layers.Children.Add(bottomBar);
+
+        ToastBanner toast = new();
+        layers.Children.Add(toast);
+
+        stageFrame.Child = layers;
+        stageHost = stageFrame;
+        return (previewImg, title, desc, selBtn, pinBtn, toast);
+    }
+
+    private (ScrollViewer, StackPanel) BuildStyleRail(out UIElement railHost)
+    {
+        DockPanel railContainer = new();
+
+        DockPanel header = new() { Margin = new Thickness(2, 0, 2, 6) };
+        DockPanel.SetDock(header, Dock.Top);
+        TextBlock countBadge = new()
+        {
+            Text = $"{_vm.StyleTiles.Count} styles · click to preview, double-click to apply",
+            FontFamily = StudioTheme.UiSansFont,
+            FontSize = 11.0,
+            Foreground = StudioTheme.Text3
+        };
+        DockPanel.SetDock(countBadge, Dock.Right);
+        header.Children.Add(countBadge);
+        header.Children.Add(new TextBlock
+        {
+            Text = "STYLES",
+            FontFamily = StudioTheme.UiSansFont,
+            FontSize = 11.0,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = StudioTheme.Text3
+        });
+        railContainer.Children.Add(header);
+
+        StackPanel stack = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Top };
+        ScrollViewer scroll = new()
+        {
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            CanContentScroll = false,
+            Content = stack
+        };
+        StudioTheme.AttachTokens(scroll);
+        scroll.PreviewMouseWheel += (_, e) =>
+        {
+            scroll.ScrollToHorizontalOffset(scroll.HorizontalOffset - e.Delta * 0.65);
+            e.Handled = true;
+        };
+
+        railContainer.Children.Add(scroll);
+        railHost = railContainer;
+        return (scroll, stack);
+    }
+
+    private void BuildStyleCards()
+    {
+        _styleRailStack.Children.Clear();
+        _styleCards.Clear();
+
+        foreach (StyleTileViewModel tile in _vm.StyleTiles)
+        {
+            StyleTileViewModel t = tile;
+            TranslateTransform lift = new();
+
+            Border cardBorder = new()
+            {
+                Width = 176,
+                Height = 122,
+                CornerRadius = new CornerRadius(14),
+                Background = StudioTheme.GlassCard,
+                BorderBrush = StudioTheme.Stroke,
+                BorderThickness = new Thickness(1.5),
+                Margin = new Thickness(0, 2, 10, 2),
+                Padding = new Thickness(6),
+                Cursor = Cursors.Hand,
+                RenderTransform = lift
+            };
+            AutomationProperties.SetName(cardBorder, $"{t.DisplayName} style card");
+
+            Grid cardGrid = new();
+            cardGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(74) });
+            cardGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+            // 16:10 live mini-preview thumbnail
+            Border thumbClip = new()
+            {
+                CornerRadius = new CornerRadius(9),
+                Background = StudioTheme.Bg0,
+                ClipToBounds = true
+            };
+            Grid thumbLayers = new();
+            Image thumbImg = new() { Stretch = Stretch.UniformToFill, Source = t.Thumbnail };
+            RenderOptions.SetBitmapScalingMode(thumbImg, BitmapScalingMode.HighQuality);
+            thumbLayers.Children.Add(thumbImg);
+
+            StackPanel badges = new()
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 4, 4, 0)
+            };
+            BadgeChip onScreenChip = new("On screen", isOk: true) { Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 3, 0) };
+            BadgeChip pinChip = new("★", isAccent: true) { Visibility = Visibility.Collapsed };
+            badges.Children.Add(onScreenChip);
+            badges.Children.Add(pinChip);
+            thumbLayers.Children.Add(badges);
+            thumbClip.Child = thumbLayers;
+            cardGrid.Children.Add(thumbClip);
+
+            // Full untruncated style name wrapping cleanly to 2 lines (Bible U3 StyleCard!)
+            TextBlock nameText = new()
+            {
+                Text = t.DisplayName,
+                FontFamily = StudioTheme.UiSansFont,
+                FontSize = 11.5,
+                FontWeight = FontWeights.Medium,
+                Foreground = StudioTheme.Text1,
+                TextWrapping = TextWrapping.Wrap,
+                TextTrimming = TextTrimming.None,
+                LineHeight = 14.5,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(3, 4, 3, 0)
+            };
+            Grid.SetRow(nameText, 1);
+            cardGrid.Children.Add(nameText);
+
+            cardBorder.Child = cardGrid;
+
+            cardBorder.MouseEnter += (_, _) =>
+            {
+                if (!_vm.EffectiveReducedMotion)
+                {
+                    lift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-2, TimeSpan.FromMilliseconds(160)));
+                }
+            };
+            cardBorder.MouseLeave += (_, _) =>
+            {
+                if (!_vm.EffectiveReducedMotion)
+                {
+                    lift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(160)));
+                }
+            };
+            cardBorder.MouseLeftButtonDown += (_, e) =>
+            {
+                if (e.ClickCount >= 2)
+                {
+                    _vm.ApplyStyleLive(t.StyleId);
+                    ShowToast($"Style: {t.DisplayName}");
+                }
+                else
+                {
+                    _vm.PreviewedStyle = t.StyleId;
+                    RebuildInspectorTabContent(animate: false);
+                }
+            };
+
+            t.PropertyChanged += (_, args) =>
+            {
+                if (args.PropertyName == nameof(StyleTileViewModel.Thumbnail))
+                {
+                    thumbImg.Source = t.Thumbnail;
+                }
+            };
+
+            _styleCards[t.StyleId] = new StyleCardUi(cardBorder, thumbImg, onScreenChip, pinChip);
+            _styleRailStack.Children.Add(cardBorder);
+        }
+    }
+
+    private (Border, TabStrip, Border) BuildInspectorPanel()
+    {
+        GlassPanel panel = new(18, new Thickness(12, 12, 12, 8), isFloating: false, background: StudioTheme.GlassPop);
+        Grid layout = new();
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        layout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+
+        TabStrip tabs = new(InspectorTabLabels, (int)_vm.ActiveInspectorTab, idx =>
+        {
+            _vm.ActiveInspectorTab = (InspectorTab)idx;
+            RebuildInspectorTabContent(animate: true);
+        });
+        layout.Children.Add(tabs);
+
+        Border contentHost = new() { RenderTransform = _inspectorSlideY };
+        Grid.SetRow(contentHost, 1);
+        layout.Children.Add(contentHost);
+
+        panel.PanelContent = layout;
+        return (panel, tabs, contentHost);
+    }
+
+    private void RebuildInspectorTabContent(bool animate)
+    {
+        (FrameworkElement content, StudioInspectorFactory.InspectorLiveHandles handles) =
+            StudioInspectorFactory.BuildTab(_vm, _vm.ActiveInspectorTab, ShowToast, () => RebuildInspectorTabContent(animate: false));
+        _liveHandles = handles;
+        _inspectorContentHost.Child = content;
+
+        if (animate && !_vm.EffectiveReducedMotion && IsLoaded)
+        {
+            _inspectorContentHost.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(200)));
+            _inspectorSlideY.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(6.0, 0.0, TimeSpan.FromMilliseconds(220))
+            {
+                EasingFunction = new ExponentialEase { Exponent = 4, EasingMode = EasingMode.EaseOut }
+            });
+        }
+        else
+        {
+            _inspectorContentHost.Opacity = 1.0;
+            _inspectorSlideY.Y = 0;
+        }
+    }
+
+    private (Image, TextBlock, TextBlock, TransportControls, SeekBar, TextBlock) BuildNowPlayingFooter(out UIElement footerHost)
+    {
+        Border bar = new()
+        {
+            Background = StudioTheme.GlassPop,
+            BorderBrush = StudioTheme.Stroke,
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Padding = new Thickness(16, 0, 16, 0)
+        };
+
+        Grid grid = new();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(250) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        // Left: Album art + title / artist
+        StackPanel left = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        Border artWrap = new()
+        {
+            Width = 42,
+            Height = 42,
+            CornerRadius = new CornerRadius(10),
+            Background = StudioTheme.Bg2,
+            BorderBrush = StudioTheme.Stroke,
+            BorderThickness = new Thickness(1),
+            ClipToBounds = true,
+            Margin = new Thickness(0, 0, 10, 0)
+        };
+        Image artImg = new() { Stretch = Stretch.UniformToFill, Source = _vm.CurrentCoverArt };
+        artWrap.Child = artImg;
+        left.Children.Add(artWrap);
+
+        StackPanel meta = new() { VerticalAlignment = VerticalAlignment.Center, MaxWidth = 190 };
+        TextBlock title = new()
+        {
+            FontFamily = StudioTheme.UiSansFont,
+            FontSize = 12.5,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = StudioTheme.Text1,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        TextBlock artist = new()
+        {
+            FontFamily = StudioTheme.UiSansFont,
+            FontSize = 11.0,
+            Foreground = StudioTheme.Text3,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        meta.Children.Add(title);
+        meta.Children.Add(artist);
+        left.Children.Add(meta);
+        grid.Children.Add(left);
+
+        // Transport controls (⏮ · −15s · ⏯ · +15s · ⏭)
+        TransportControls transport = new(
+            _vm.SkipPreviousCommand,
+            _vm.Rewind15Command,
+            _vm.PlayPauseCommand,
+            _vm.Forward15Command,
+            _vm.SkipNextCommand,
+            playButtonDiameter: 40)
+        {
+            Margin = new Thickness(8, 0, 16, 0)
+        };
+        Grid.SetColumn(transport, 1);
+        grid.Children.Add(transport);
+
+        // SeekBar + clock
+        DockPanel seekRow = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 14, 0) };
+        TextBlock clock = new()
+        {
+            Text = "0:00 / 2:15",
+            FontFamily = StudioTheme.MonoFont,
+            FontSize = 11.0,
+            Foreground = StudioTheme.Text2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(12, 0, 0, 0)
+        };
+        DockPanel.SetDock(clock, Dock.Right);
+        SeekBar seek = new(sec => _vm.SeekToSeconds(sec));
+        seekRow.Children.Add(clock);
+        seekRow.Children.Add(seek);
+        Grid.SetColumn(seekRow, 2);
+        grid.Children.Add(seekRow);
+
+        // Right quick sources / lyrics popover button
+        StackPanel right = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        PillButton sourcesBtn = new("Sources", "Media sources and lyrics lookup", PillButtonVariant.Glass, PillButtonSize.Sm28, command: _vm.TogglePopoverCommand, commandParameter: StudioPopoverKind.Spotify);
+        right.Children.Add(sourcesBtn);
+        Grid.SetColumn(right, 3);
+        grid.Children.Add(right);
+
+        bar.Child = grid;
+        footerHost = bar;
+        return (artImg, title, artist, transport, seek, clock);
     }
 
     private Button CreateCaptionButton(string glyph, string accessibleName, Action onClick, bool isClose = false)
@@ -580,326 +833,181 @@ public sealed class StudioWindow : Window
         Button b = new()
         {
             Content = glyph,
-            Width = 38,
+            Width = 34,
             Height = 28,
             FontFamily = StudioTheme.UiSansFont,
-            FontSize = 11.5,
-            Foreground = StudioTheme.TextSecondary,
+            FontSize = 12,
+            Foreground = StudioTheme.Text2,
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
             Cursor = Cursors.Hand,
-            FocusVisualStyle = StudioTheme.CreateFocusVisualStyle(4)
+            FocusVisualStyle = StudioTheme.CreateFocusVisualStyle(6)
         };
         AutomationProperties.SetName(b, accessibleName);
 
-        FrameworkElementFactory bd = new(typeof(Border), "capBd");
-        bd.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
-        bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
+        FrameworkElementFactory bd = new(typeof(Border), "cap");
+        bd.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(BackgroundProperty));
+        bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(6));
         FrameworkElementFactory cp = new(typeof(ContentPresenter));
-        cp.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
-        cp.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        cp.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        cp.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
         bd.AppendChild(cp);
 
         ControlTemplate tmpl = new(typeof(Button)) { VisualTree = bd };
-        Trigger hover = new() { Property = UIElement.IsMouseOverProperty, Value = true };
-        hover.Setters.Add(new Setter(Control.BackgroundProperty, isClose ? StudioTheme.FrozenBrush(196, 43, 28) : StudioTheme.SurfacePillHover));
-        hover.Setters.Add(new Setter(Control.ForegroundProperty, Brushes.White));
+        Trigger hover = new() { Property = IsMouseOverProperty, Value = true };
+        hover.Setters.Add(new Setter(BackgroundProperty, isClose ? StudioTheme.Err : StudioTheme.GlassHi));
+        hover.Setters.Add(new Setter(ForegroundProperty, Brushes.White));
         tmpl.Triggers.Add(hover);
         b.Template = tmpl;
-
         b.Click += (_, _) => onClick();
         return b;
     }
 
-    private Button CreateTopBarTabButton(string label, string accessibleName, StudioPopoverKind kind)
+    private void OnRenderTimerTick(object? sender, EventArgs e)
     {
-        Button b = StudioTheme.CreatePillButton(
-            label,
-            accessibleName,
-            _vm.TogglePopoverCommand,
-            kind,
-            cornerRadius: 12,
-            padding: new Thickness(11, 4, 11, 4),
-            fontSize: 11.8);
-        b.Background = Brushes.Transparent;
-        b.BorderThickness = new Thickness(0);
-        return b;
-    }
+        if (WindowState == WindowState.Minimized || !IsVisible) return;
 
-    private void PopulateGalleryTiles()
-    {
-        _galleryWrapPanel.Children.Clear();
-        _tileElements.Clear();
+        MediaClockSnapshot snap = _vm.DisplayRouting.SharedClock.Sample();
+        _renderTimer.Interval = snap.IsPaused ? TimeSpan.FromMilliseconds(200) : TimeSpan.FromMilliseconds(33);
 
-        for (int i = 0; i < _vm.StyleTiles.Count; i++)
+        RenderPreviewOnce();
+
+        // U8: 12 fps round-robin single StyleCard update (every 3rd 30fps tick = ~10-12 fps), skipping off-screen cards!
+        _frameTickCounter++;
+        if (!snap.IsPaused && (_frameTickCounter % 3 == 0))
         {
-            StyleTileViewModel tile = _vm.StyleTiles[i];
-
-            Border tileBorder = new()
-            {
-                Width = 138,
-                Height = 82,
-                CornerRadius = new CornerRadius(11),
-                BorderThickness = new Thickness(tile.IsPreviewed ? 1.5 : 1.0),
-                BorderBrush = tile.IsPreviewed ? StudioTheme.SurfaceAccentActive : StudioTheme.BorderSubtle,
-                Background = StudioTheme.SurfaceDark,
-                Margin = new Thickness(0, 0, 7, 7),
-                ClipToBounds = true,
-                Cursor = Cursors.Hand,
-                Focusable = true,
-                FocusVisualStyle = StudioTheme.CreateFocusVisualStyle(11)
-            };
-            AutomationProperties.SetName(tileBorder, $"{tile.DisplayName} ({tile.FamilyName}) style tile");
-
-            Grid tileGrid = new();
-            Image thumbImg = new()
-            {
-                Source = tile.Thumbnail,
-                Stretch = Stretch.UniformToFill
-            };
-            RenderOptions.SetBitmapScalingMode(thumbImg, BitmapScalingMode.HighQuality);
-            tileGrid.Children.Add(thumbImg);
-
-            Border bottomGrad = new()
-            {
-                VerticalAlignment = VerticalAlignment.Bottom,
-                Height = 40,
-                Background = new LinearGradientBrush(
-                    Color.FromArgb(0, 6, 7, 10),
-                    Color.FromArgb(228, 6, 7, 10),
-                    new Point(0.5, 0),
-                    new Point(0.5, 1))
-            };
-            tileGrid.Children.Add(bottomGrad);
-
-            // Top-right Applied / Pinned indicator badges
-            StackPanel badges = new()
-            {
-                Orientation = Orientation.Horizontal,
-                HorizontalAlignment = HorizontalAlignment.Right,
-                VerticalAlignment = VerticalAlignment.Top,
-                Margin = new Thickness(0, 5, 6, 0)
-            };
-            Border liveDot = new()
-            {
-                Width = 7,
-                Height = 7,
-                CornerRadius = new CornerRadius(3.5),
-                Background = StudioTheme.AccentCoral,
-                Visibility = tile.IsApplied ? Visibility.Visible : Visibility.Collapsed,
-                ToolTip = "Active on live display",
-                Margin = new Thickness(0, 0, 4, 0)
-            };
-            TextBlock pinStar = new()
-            {
-                Text = "★",
-                FontSize = 10,
-                Foreground = StudioTheme.TextPrimary,
-                Visibility = tile.IsPinned ? Visibility.Visible : Visibility.Collapsed,
-                Margin = new Thickness(0, -2, 0, 0)
-            };
-            badges.Children.Add(liveDot);
-            badges.Children.Add(pinStar);
-            tileGrid.Children.Add(badges);
-
-            // Bottom-left tile title
-            TextBlock tileTitle = new()
-            {
-                Text = tile.DisplayName,
-                FontFamily = StudioTheme.UiSansFont,
-                FontSize = 11.2,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = StudioTheme.TextPrimary,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                VerticalAlignment = VerticalAlignment.Bottom,
-                Margin = new Thickness(8, 0, 6, 6)
-            };
-            tileGrid.Children.Add(tileTitle);
-
-            tileBorder.Child = tileGrid;
-
-            StyleTileViewModel captured = tile;
-            int capturedIndex = i;
-
-            // Distinct interactions: single click previews; double-click or Enter applies; P pins; arrows navigate!
-            tileBorder.GotKeyboardFocus += (_, _) => _vm.SetFocusedAnimatedTile(captured.StyleId);
-            tileBorder.MouseLeftButtonDown += (_, e) =>
-            {
-                tileBorder.Focus();
-                if (e.ClickCount >= 2)
-                {
-                    captured.ApplyCommand.Execute(null);
-                }
-                else
-                {
-                    captured.PreviewCommand.Execute(null);
-                }
-                e.Handled = true;
-            };
-            tileBorder.KeyDown += (_, e) =>
-            {
-                if (e.Key == Key.Space)
-                {
-                    captured.PreviewCommand.Execute(null);
-                    e.Handled = true;
-                }
-                else if (e.Key == Key.Enter)
-                {
-                    captured.ApplyCommand.Execute(null);
-                    e.Handled = true;
-                }
-                else if (e.Key == Key.P)
-                {
-                    captured.TogglePinCommand.Execute(null);
-                    e.Handled = true;
-                }
-                else if (e.Key is Key.Right or Key.Left or Key.Down or Key.Up)
-                {
-                    int cols = Math.Max(1, (int)(_galleryWrapPanel.ActualWidth / 145.0));
-                    int delta = e.Key switch
-                    {
-                        Key.Right => 1,
-                        Key.Left => -1,
-                        Key.Down => cols,
-                        _ => -cols
-                    };
-                    int target = Math.Clamp(capturedIndex + delta, 0, _galleryWrapPanel.Children.Count - 1);
-                    if (_galleryWrapPanel.Children[target] is UIElement el)
-                    {
-                        el.Focus();
-                        _vm.StyleTiles[target].PreviewCommand.Execute(null);
-                    }
-                    e.Handled = true;
-                }
-            };
-
-            tile.PropertyChanged += (_, args) =>
-            {
-                if (args.PropertyName is nameof(StyleTileViewModel.Thumbnail) or "")
-                {
-                    thumbImg.Source = captured.Thumbnail;
-                }
-                tileBorder.BorderBrush = captured.IsPreviewed ? StudioTheme.SurfaceAccentActive : StudioTheme.BorderSubtle;
-                tileBorder.BorderThickness = new Thickness(captured.IsPreviewed ? 1.5 : 1.0);
-                liveDot.Visibility = captured.IsApplied ? Visibility.Visible : Visibility.Collapsed;
-                pinStar.Visibility = captured.IsPinned ? Visibility.Visible : Visibility.Collapsed;
-            };
-
-            _tileElements[tile.StyleId] = new TileUiElements(tileBorder, thumbImg);
-            _galleryWrapPanel.Children.Add(tileBorder);
+            HashSet<StyleId> visible = GetVisibleRailStyleIds();
+            _vm.UpdateNextRoundRobinStyleCardThumbnail(snap.EffectiveLyricTimeSeconds, visible);
         }
+
+        // Update live footer clock/seek & Inspector meters
+        SyncPlaybackClockReadout(snap);
     }
 
-    private void RebuildPaginationDots()
+    private HashSet<StyleId> GetVisibleRailStyleIds()
     {
-        _paginationDotsPanel.Children.Clear();
+        HashSet<StyleId> visible = [];
+        double offset = _styleRailScroll.HorizontalOffset;
+        double viewport = _styleRailScroll.ViewportWidth > 0 ? _styleRailScroll.ViewportWidth : 820;
+        double cursor = 0;
         foreach (StyleTileViewModel tile in _vm.StyleTiles)
         {
-            bool active = tile.StyleId == _vm.PreviewedStyle;
-            Border dot = new()
+            const double cardSpan = 186.0;
+            if (cursor + cardSpan >= offset && cursor <= offset + viewport)
             {
-                Width = active ? 14 : 5,
-                Height = 5,
-                CornerRadius = new CornerRadius(2.5),
-                Background = active ? StudioTheme.TextPrimary : StudioTheme.FrozenBrush(90, 95, 114),
-                Margin = new Thickness(2.5, 0, 2.5, 0),
-                Cursor = Cursors.Hand
-            };
-            StyleId id = tile.StyleId;
-            dot.MouseLeftButtonDown += (_, e) => { _vm.PreviewedStyle = id; e.Handled = true; };
-            _paginationDotsPanel.Children.Add(dot);
+                visible.Add(tile.StyleId);
+            }
+            cursor += cardSpan;
         }
+        return visible;
     }
 
     private void RenderPreviewOnce()
     {
-        if (!IsVisible && _previewStageImage.Source is not null && WindowState == WindowState.Minimized)
-        {
-            return;
-        }
-
-        double dpiScale = VisualTreeHelper.GetDpi(this).DpiScaleX;
-        if (dpiScale <= 0.1) dpiScale = 1.0;
-
-        double stageW = _previewBackdropTint.ActualWidth > 64 ? _previewBackdropTint.ActualWidth : Math.Max(480, Width - 28);
-        double stageH = _previewBackdropTint.ActualHeight > 64 ? _previewBackdropTint.ActualHeight : Math.Max(260, (Height - 36) * 0.60);
-
-        int renderW = Math.Clamp((int)Math.Round(stageW * dpiScale), 480, 2560);
-        int renderH = Math.Clamp((int)Math.Round(stageH * dpiScale), 270, 1440);
-
-        MediaClockSnapshot clock = _vm.DisplayRouting.SharedClock.Sample();
-        PalettePreset effectivePal = _vm.EvaluateEffectivePalette(clock.RawPositionSeconds);
+        MediaClockSnapshot snap = _vm.DisplayRouting.SharedClock.Sample();
+        LyricDocument doc = _vm.GetPreviewDocument();
+        PalettePreset palette = _vm.EvaluateEffectivePalette(snap.RawPositionSeconds);
+        (float env, float trans) = _vm.SampleAudioMetrics(snap.EffectiveLyricTimeSeconds, snap.IsPaused);
         PerimeterLightOptions lightOpts = _vm.BuildLightOptions();
-        (float env, float trans) = _vm.SampleAudioMetrics(clock.RawPositionSeconds, clock.IsPaused);
+
+        int targetW = Math.Clamp((int)Math.Round((_previewStageImage.ActualWidth > 60 ? _previewStageImage.ActualWidth : 860) * 1.1), 480, 1280);
+        int targetH = Math.Clamp((int)Math.Round(targetW * 9.0 / 16.0), 270, 720);
 
         _previewStageImage.Source = _vm.PreviewRenderer.RenderPreviewFrame(
-            styleId: _vm.PreviewedStyle,
-            document: _vm.GetPreviewDocument(),
-            timeSeconds: clock.EffectiveLyricTimeSeconds,
-            isPaused: clock.IsPaused,
-            widthPx: renderW,
-            heightPx: renderH,
-            dpiScale: (float)dpiScale,
+            _vm.PreviewedStyle,
+            doc,
+            snap.EffectiveLyricTimeSeconds,
+            snap.IsPaused,
+            targetW,
+            targetH,
+            dpiScale: 1f,
             textSizeScale: _vm.TextSizeScale,
             fontFamilyName: _vm.SelectedFontSlot.ResolvedWindowsFamily,
-            palette: effectivePal,
+            palette: palette,
             reducedMotion: _vm.EffectiveReducedMotion,
             layerMode: _vm.LayerMode,
             lightOptions: in lightOpts,
             audioEnvelope: env,
             audioTransient: trans);
 
-        // Animate ONLY the focused tile at ~15fps (every 4th preview tick) when not minimized & not ReducedMotion!
-        _frameTickCounter++;
-        if (!_vm.EffectiveReducedMotion && WindowState != WindowState.Minimized && (_frameTickCounter % 4 == 0))
+        _ambientSpill.UpdateColors(palette.EdgePrimary, palette.EdgeSecondary, animate: !_vm.EffectiveReducedMotion);
+    }
+
+    private void SyncStyleCardStates()
+    {
+        foreach (StyleTileViewModel tile in _vm.StyleTiles)
         {
-            _vm.UpdateAnimatedFocusedTileThumbnail(clock.EffectiveLyricTimeSeconds);
+            if (!_styleCards.TryGetValue(tile.StyleId, out StyleCardUi? ui)) continue;
+            ui.Border.BorderBrush = tile.IsPreviewed
+                ? StudioTheme.Accent
+                : (tile.IsApplied ? StudioTheme.Ok : StudioTheme.Stroke);
+            ui.Border.Background = tile.IsPreviewed ? StudioTheme.GlassHi : StudioTheme.GlassCard;
+            ui.OnScreenChip.Visibility = tile.IsApplied ? Visibility.Visible : Visibility.Collapsed;
+            ui.PinChip.Visibility = tile.IsPinned ? Visibility.Visible : Visibility.Collapsed;
+            if (tile.Thumbnail is not null)
+            {
+                ui.Thumbnail.Source = tile.Thumbnail;
+            }
         }
     }
 
-    private void OnRenderTimerTick(object? sender, EventArgs e)
+    private void SyncAllHeaderAndFooterBindings()
     {
-        if (WindowState == WindowState.Minimized || !IsVisible)
-        {
-            return;
-        }
+        _stageStyleTitle.Text = _vm.PreviewTitle;
+        _stageStyleDesc.Text = _vm.PreviewDescription;
+        _stageSelectBtn.Label = _vm.IsPreviewedAlreadyApplied ? "Active" : "Select";
+        _stageSelectBtn.Variant = _vm.IsPreviewedAlreadyApplied ? PillButtonVariant.Glass : PillButtonVariant.Primary;
+        _stagePinBtn.IconGlyph = _vm.IsPreviewedPinned ? "★" : "☆";
+        _stagePinBtn.Label = _vm.IsPreviewedPinned ? "Pinned" : "Pin";
+        _stagePinBtn.IsActive = _vm.IsPreviewedPinned;
 
-        double targetMs = _vm.BatteryMode30Fps ? (1000.0 / 30.0) : (1000.0 / 60.0);
-        if (Math.Abs(_renderTimer.Interval.TotalMilliseconds - targetMs) > 1.0)
-        {
-            _renderTimer.Interval = TimeSpan.FromMilliseconds(targetMs);
-        }
+        _sourceLineText.Text = $"{_vm.StudioStatusBadgeText} · {_vm.CurrentTrackTitle} — {_vm.CurrentTrackArtist}";
+        _sourceDot.Fill = _vm.IsShowActive ? StudioTheme.Ok : StudioTheme.Accent;
+        _showLyricsBtn.Label = _vm.ShowLyricsButtonLabel;
+        _showLyricsBtn.Variant = _vm.IsShowActive ? PillButtonVariant.Glass : PillButtonVariant.Primary;
+        _showLyricsBtn.IsActive = _vm.IsShowActive;
+        _fullscreenBtn.SetActive(_vm.IsFullscreenActive);
+        _pickScreenBanner.Visibility = _vm.ShouldPromptForScreenSelection ? Visibility.Visible : Visibility.Collapsed;
 
-        RenderPreviewOnce();
+        _nowTitleText.Text = _vm.CurrentTrackTitle;
+        _nowArtistText.Text = _vm.CurrentTrackArtist;
+        _coverArtImage.Source = _vm.CurrentCoverArt;
+        ShowInTaskbar = _vm.ShowStudioInTaskbar;
+        _inspectorTabs.ReducedMotion = _vm.EffectiveReducedMotion;
     }
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        _familyText.Text = _vm.PreviewFamilyUpper;
-        _editorialTitleText.Text = _vm.PreviewTitle;
-        _descriptionText.Text = _vm.PreviewDescription;
-        _selectButton.Content = _vm.SelectButtonText;
-        _selectButton.Background = _vm.IsPreviewedAlreadyApplied ? StudioTheme.SurfacePill : StudioTheme.SurfaceAccentActive;
-        _selectButton.Foreground = _vm.IsPreviewedAlreadyApplied ? StudioTheme.TextPrimary : StudioTheme.TextDarkOnLight;
-        _pinButton.Content = _vm.IsPreviewedPinned ? "★ Pinned" : "☆ Pin";
-        _statusBadgeText.Text = _vm.StudioStatusBadgeText;
-        _showLyricsTopButton.Content = _vm.ShowLyricsButtonLabel;
-        _pickScreenBanner.Visibility = _vm.ShouldPromptForScreenSelection ? Visibility.Visible : Visibility.Collapsed;
-        ShowInTaskbar = _vm.ShowStudioInTaskbar;
+        SyncAllHeaderAndFooterBindings();
+        SyncStyleCardStates();
 
-        if (e.PropertyName is nameof(StudioViewModel.PreviewedStyle))
-        {
-            RebuildPaginationDots();
-            RenderPreviewOnce();
-        }
-        else if (e.PropertyName is nameof(StudioViewModel.OpenPopover))
+        if (e.PropertyName == nameof(StudioViewModel.OpenPopover))
         {
             RefreshPopoverOverlay();
         }
+        else if (e.PropertyName == nameof(StudioViewModel.PreviewedStyle))
+        {
+            if (!_vm.EffectiveReducedMotion && IsLoaded)
+            {
+                _previewStageImage.BeginAnimation(OpacityProperty, new DoubleAnimation(0.55, 1.0, TimeSpan.FromMilliseconds(320)));
+            }
+            if (_vm.ActiveInspectorTab == InspectorTab.Style)
+            {
+                RebuildInspectorTabContent(animate: false);
+            }
+            RenderPreviewOnce();
+        }
+        else if (e.PropertyName == nameof(StudioViewModel.ActiveInspectorTab))
+        {
+            _inspectorTabs.SelectIndex((int)_vm.ActiveInspectorTab, animate: true);
+            RebuildInspectorTabContent(animate: true);
+        }
         else
         {
-            _previewBackdropTint.Background = CreateDirectionalPreviewBrush(
-                _vm.EvaluateEffectivePalette(_vm.DisplayRouting.SharedClock.Sample().RawPositionSeconds));
+            if (_liveHandles.PaletteStrip is not null)
+            {
+                _liveHandles.PaletteStrip.UpdatePalette(_vm.EvaluateLiveScenePalette(_vm.DisplayRouting.SharedClock.Sample().RawPositionSeconds));
+            }
             RenderPreviewOnce();
         }
     }
@@ -913,12 +1021,101 @@ public sealed class StudioWindow : Window
             _popoverHostContainer.Visibility = Visibility.Collapsed;
             return;
         }
-
-        _popoverHostContainer.HorizontalAlignment = _vm.OpenPopover is StudioPopoverKind.Spotify or StudioPopoverKind.AppleMusic
-            ? HorizontalAlignment.Right
-            : HorizontalAlignment.Center;
         _popoverHostContainer.Child = card;
         _popoverHostContainer.Visibility = Visibility.Visible;
+    }
+
+    private void UpdateResponsiveLayout(double widthDip)
+    {
+        _isCompactMode = widthDip < CompactDrawerThresholdDip;
+        _drawerToggleBtn.Visibility = _isCompactMode ? Visibility.Visible : Visibility.Collapsed;
+        _drawerToggleBtn.IsActive = _isCompactMode && _isCompactDrawerOpen;
+
+        if (_isCompactMode)
+        {
+            _inspectorColumn.Width = new GridLength(0);
+            Grid.SetColumn(_inspectorHost, 0);
+            _inspectorHost.HorizontalAlignment = HorizontalAlignment.Right;
+            _inspectorHost.Width = 340;
+            _inspectorHost.Background = StudioTheme.FrozenBrush(13, 15, 22, 248);
+            _inspectorHost.Visibility = _isCompactDrawerOpen ? Visibility.Visible : Visibility.Collapsed;
+            Panel.SetZIndex(_inspectorHost, 30);
+        }
+        else
+        {
+            _inspectorColumn.Width = new GridLength(348);
+            Grid.SetColumn(_inspectorHost, 1);
+            _inspectorHost.HorizontalAlignment = HorizontalAlignment.Stretch;
+            _inspectorHost.Width = double.NaN;
+            _inspectorHost.Background = StudioTheme.GlassPop;
+            _inspectorHost.Visibility = Visibility.Visible;
+            Panel.SetZIndex(_inspectorHost, 1);
+        }
+    }
+
+    private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.F11)
+        {
+            _vm.ToggleFullscreenCommand.Execute(null);
+            e.Handled = true;
+            return;
+        }
+
+        if ((Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control)
+        {
+            int tabIdx = e.Key switch
+            {
+                Key.D1 => 0,
+                Key.D2 => 1,
+                Key.D3 => 2,
+                Key.D4 => 3,
+                Key.D5 => 4,
+                Key.D6 => 5,
+                _ => -1
+            };
+            if (tabIdx >= 0)
+            {
+                ActiveInspectorTab = (InspectorTab)tabIdx;
+                e.Handled = true;
+                return;
+            }
+        }
+
+        if (e.Key == Key.Escape)
+        {
+            if (_vm.OpenPopover != StudioPopoverKind.None)
+            {
+                _vm.OpenPopover = StudioPopoverKind.None;
+                e.Handled = true;
+            }
+            else if (_isCompactMode && _isCompactDrawerOpen)
+            {
+                SetCompactDrawerOpen(false);
+                e.Handled = true;
+            }
+            else if (_vm.IsFullscreenActive)
+            {
+                _vm.ToggleFullscreenCommand.Execute(null);
+                e.Handled = true;
+            }
+        }
+    }
+
+    private void OnSourceInitialized(object? sender, EventArgs e)
+    {
+        try
+        {
+            IntPtr hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != IntPtr.Zero)
+            {
+                int darkMode = 1;
+                _ = DwmSetWindowAttribute(hwnd, 20, ref darkMode, sizeof(int)); // DWMWA_USE_IMMERSIVE_DARK_MODE
+                int cornerPref = 2; // DWMWCP_ROUND
+                _ = DwmSetWindowAttribute(hwnd, 33, ref cornerPref, sizeof(int)); // DWMWA_WINDOW_CORNER_PREFERENCE
+            }
+        }
+        catch { /* graceful flat fallback on older Windows */ }
     }
 
     private void OnStudioPlacementRescued(object? sender, StudioPlacementResult rescued)
@@ -927,22 +1124,19 @@ public sealed class StudioWindow : Window
         {
             if (rescued.WasRescuedFromOffscreen || rescued.WasClamped)
             {
-                if (WindowState == WindowState.Maximized && !rescued.IsMaximized)
-                {
-                    WindowState = WindowState.Normal;
-                }
-                Width = rescued.BoundsDip.Width;
-                Height = rescued.BoundsDip.Height;
+                if (WindowState == WindowState.Maximized && !rescued.IsMaximized) WindowState = WindowState.Normal;
+                Width = Math.Max(MinWidth, rescued.BoundsDip.Width);
+                Height = Math.Max(MinHeight, rescued.BoundsDip.Height);
                 Left = rescued.BoundsDip.X;
                 Top = rescued.BoundsDip.Y;
-                UpdateCompactOverflowVisibility(Width);
+                UpdateResponsiveLayout(Width);
             }
         });
     }
 
     private void OnWindowSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        UpdateCompactOverflowVisibility(e.NewSize.Width);
+        UpdateResponsiveLayout(e.NewSize.Width);
         PersistCurrentWindowBounds();
     }
 
@@ -950,66 +1144,22 @@ public sealed class StudioWindow : Window
 
     private void PersistCurrentWindowBounds()
     {
-        if (!IsLoaded || WindowState == WindowState.Minimized)
-        {
-            return;
-        }
-
+        if (!IsLoaded || WindowState == WindowState.Minimized) return;
         Rect r = WindowState == WindowState.Maximized ? RestoreBounds : new Rect(Left, Top, ActualWidth, ActualHeight);
         if (r.Width >= 400 && r.Height >= 300)
         {
-            _vm.DisplayRouting.UpdateStudioWindowBounds(
-                new ScreenRectDip(r.Left, r.Top, r.Width, r.Height),
-                WindowState == WindowState.Maximized);
+            _vm.DisplayRouting.UpdateStudioWindowBounds(new ScreenRectDip(r.Left, r.Top, r.Width, r.Height), WindowState == WindowState.Maximized);
         }
     }
 
     private void OnWindowStateChanged(object? sender, EventArgs e)
     {
-        // Zero busy-loop when minimized!
-        if (WindowState == WindowState.Minimized)
-        {
-            _renderTimer.Stop();
-        }
-        else if (!_renderTimer.IsEnabled)
-        {
-            _renderTimer.Start();
-            RenderPreviewOnce();
-        }
+        if (WindowState == WindowState.Minimized) _renderTimer.Stop();
+        else if (!_renderTimer.IsEnabled) { _renderTimer.Start(); RenderPreviewOnce(); }
     }
 
-    private void UpdateCompactOverflowVisibility(double currentWidthDip)
-    {
-        bool compact = currentWidthDip < StudioWindowPlacementPolicy.CompactControlsWidthThresholdDip;
-        Visibility secondaryVis = compact ? Visibility.Collapsed : Visibility.Visible;
+    [DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
 
-        _aestheticsTopBtn.Visibility = secondaryVis;
-        _lightingTopBtn.Visibility = secondaryVis;
-        _appleMusicTopBtn.Visibility = secondaryVis;
-        _overflowTopBtn.Visibility = compact ? Visibility.Visible : Visibility.Collapsed;
-    }
-
-    private void OnWindowPreviewKeyDown(object sender, KeyEventArgs e)
-    {
-        if (e.Key == Key.Escape && _vm.OpenPopover != StudioPopoverKind.None)
-        {
-            _vm.OpenPopover = StudioPopoverKind.None;
-            e.Handled = true;
-        }
-    }
-
-    private static Brush CreateDirectionalPreviewBrush(PalettePreset palette)
-    {
-        RgbaColor accent = palette.EdgePrimary.A > 0.05f ? palette.EdgePrimary : RgbaColor.FromHex("#243456");
-        Color topTint = Color.FromRgb(
-            (byte)Math.Clamp(10 + accent.R * 22f, 8f, 38f),
-            (byte)Math.Clamp(13 + accent.G * 20f, 10f, 40f),
-            (byte)Math.Clamp(22 + accent.B * 30f, 16f, 54f));
-
-        LinearGradientBrush brush = new(topTint, Color.FromRgb(5, 6, 9), new Point(0.18, 0.0), new Point(0.75, 1.0));
-        brush.Freeze();
-        return brush;
-    }
-
-    private sealed record TileUiElements(Border Border, Image Thumbnail);
+    private sealed record StyleCardUi(Border Border, Image Thumbnail, BadgeChip OnScreenChip, BadgeChip PinChip);
 }

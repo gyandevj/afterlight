@@ -5,6 +5,24 @@ using Afterlight.Rendering.Lighting;
 
 namespace Afterlight.Studio.Models;
 
+public enum InspectorTab
+{
+    Style = 0,
+    Type = 1,
+    Color = 2,
+    Light = 3,
+    Screens = 4,
+    Looks = 5
+}
+
+public enum StagePositionPreset
+{
+    Center,
+    LowerThird,
+    Left,
+    Right
+}
+
 public enum StudioPopoverKind
 {
     None,
@@ -44,7 +62,8 @@ public sealed record StudioLiveSettingsSnapshot(
     bool BatteryMode30Fps,
     bool ShowStudioInTaskbar,
     bool ShowAlbumPlayerWindow,
-    bool EnableAudioLoopback);
+    bool EnableAudioLoopback,
+    bool ReduceFlashing = false);
 
 public sealed class RelayCommand(Action<object?> execute, Func<object?, bool>? canExecute = null) : ICommand
 {

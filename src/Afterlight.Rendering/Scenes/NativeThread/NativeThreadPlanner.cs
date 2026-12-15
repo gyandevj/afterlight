@@ -74,8 +74,9 @@ internal static class NativeThreadPlanner
         float metricScale = viewportScale * textScale;
         float columnScale = viewportScale * MathF.Pow(textScale, 0.72f);
 
-        // ~31.1% of 16:9 width at 1080p (598 DIPs), centered horizontally on #000000
-        float columnWidth = Math.Clamp(598f * columnScale, MathF.Min(180f, width * 0.88f), width * 0.88f);
+        // Commanding cinematic centered thread stage (~60% of 16:9 width = 1140 DIPs at 1080p)
+        // so bubbles, depth layers, and lyrics remain crisp and unmistakable at 160x90 thumbnail and 3 meters!
+        float columnWidth = Math.Clamp(1140f * columnScale, MathF.Min(260f, width * 0.90f), width * 0.90f);
         float columnLeft = (width - columnWidth) * 0.5f;
         float columnRight = columnLeft + columnWidth;
 
@@ -84,22 +85,22 @@ internal static class NativeThreadPlanner
         List<RawThreadEntry> rawEntries = ExpandDocumentEntries(state.Document, state.DeterministicSeed);
         List<ThreadItemPlan> items = new(rawEntries.Count);
 
-        float regularFontSize = 27.6f * metricScale;
-        float regularLineSpacing = 35.6f * metricScale;
-        float regularBaseline = 28.2f * metricScale;
-        float regularPadX = 25.0f * metricScale;
-        float regularPadY = 14.2f * metricScale;
-        float maxBubbleWidth = columnWidth * 0.865f;
-        float minBubbleWidth = MathF.Min(maxBubbleWidth, 146f * metricScale);
+        float regularFontSize = 50.0f * metricScale;
+        float regularLineSpacing = 62.0f * metricScale;
+        float regularBaseline = 49.0f * metricScale;
+        float regularPadX = 38.0f * metricScale;
+        float regularPadY = 22.0f * metricScale;
+        float maxBubbleWidth = columnWidth * 0.82f;
+        float minBubbleWidth = MathF.Min(maxBubbleWidth, 195f * metricScale);
         float maxRegularTextWidth = MathF.Max(32f, maxBubbleWidth - regularPadX * 2f);
 
-        float cardWidth = MathF.Min(columnWidth * 0.935f, 560f * columnScale);
-        float cardPadX = 22.0f * metricScale;
-        float cardPadY = 15.0f * metricScale;
-        float cardFontSize = 26.0f * metricScale;
-        float cardLineSpacing = 33.2f * metricScale;
-        float cardBaseline = 26.6f * metricScale;
-        float captionFontSize = 16.8f * metricScale;
+        float cardWidth = MathF.Min(columnWidth * 0.88f, 920f * columnScale);
+        float cardPadX = 32.0f * metricScale;
+        float cardPadY = 22.0f * metricScale;
+        float cardFontSize = 42.0f * metricScale;
+        float cardLineSpacing = 52.0f * metricScale;
+        float cardBaseline = 41.5f * metricScale;
+        float captionFontSize = 21.0f * metricScale;
         float maxCardTextWidth = MathF.Max(40f, cardWidth - cardPadX * 2f);
 
         float staticCursorY = 0f;
@@ -117,7 +118,7 @@ internal static class NativeThreadPlanner
                 bool prevSameGroup = rawEntries[i - 1].Speaker == raw.Speaker
                     && rawEntries[i - 1].AttachmentKind == AttachmentKind.None
                     && raw.AttachmentKind == AttachmentKind.None;
-                float gap = (prevSameGroup ? 8.5f : 13.5f) * viewportScale;
+                float gap = (prevSameGroup ? 13.0f : 22.0f) * viewportScale;
                 staticCursorY += gap;
             }
 
@@ -137,8 +138,8 @@ internal static class NativeThreadPlanner
                     baselineDip: cardBaseline);
 
                 float headerHeight = raw.AttachmentKind == AttachmentKind.LocationMap
-                    ? 120.0f * columnScale
-                    : 82.0f * columnScale;
+                    ? 250.0f * columnScale
+                    : 132.0f * columnScale;
 
                 string caption = !string.IsNullOrWhiteSpace(raw.Attachment?.PlaceCaption)
                     ? raw.Attachment!.PlaceCaption
@@ -247,9 +248,9 @@ internal static class NativeThreadPlanner
             }
         }
 
-        float screenBottomAnchorY = height * 0.568f;
-        float topMaskZeroY = height * 0.324f;
-        float topMaskFullY = height * 0.420f;
+        float screenBottomAnchorY = height * 0.785f;
+        float topMaskZeroY = height * 0.135f;
+        float topMaskFullY = height * 0.255f;
 
         return new NativeThreadScenePlan(
             ViewportScale: viewportScale,
@@ -272,12 +273,20 @@ internal static class NativeThreadPlanner
 
         bool isDemo = string.Equals(doc.TrackId, DemoFixture.DemoTrackId, StringComparison.Ordinal);
         bool hasAnyExplicitAttachment = false;
+        // Enforce strict Bible §S11 1-2 map cap: keep at most ONE inline LocationMap bubble per song
+        // (choosing the last explicit LocationMap line, e.g. K08 Times Square) so K08 never stacks duplicate maps
+        // and the Bridge Map Pin transition (K09) forms the 2nd distinct map moment!
+        int chosenInlineMapLineIndex = -1;
         for (int i = 0; i < doc.Lines.Count; i++)
         {
-            if (doc.Lines[i].Attachment is { Kind: not AttachmentKind.None })
+            if (doc.Lines[i].Attachment is { Kind: AttachmentKind.LocationMap })
             {
                 hasAnyExplicitAttachment = true;
-                break;
+                chosenInlineMapLineIndex = i;
+            }
+            else if (doc.Lines[i].Attachment is { Kind: not AttachmentKind.None })
+            {
+                hasAnyExplicitAttachment = true;
             }
         }
 
@@ -293,11 +302,33 @@ internal static class NativeThreadPlanner
                 continue;
             }
 
-            // Resolve speaker role (use explicit role when present, otherwise stable conversational grouping)
+            // Resolve speaker role with natural incoming/outgoing call-and-response rhythm
+            // so dark incoming (#26252A) and periwinkle outgoing (#7B93FF -> #3F6BF5) bubbles create authentic thread asymmetry!
             SpeakerRole role;
-            if (line.Speaker != SpeakerRole.Default)
+            bool isBackingVocal = line.Text.TrimStart().StartsWith('(');
+            bool hasMap = line.Attachment?.Kind == AttachmentKind.LocationMap;
+
+            if (hasMap)
             {
-                role = line.Speaker;
+                role = SpeakerRole.Incoming;
+                autoRole = role;
+                sameRoleStreak = 1;
+            }
+            else if (isBackingVocal)
+            {
+                role = SpeakerRole.Outgoing;
+                autoRole = role;
+                sameRoleStreak = 1;
+            }
+            else if (line.Speaker == SpeakerRole.Outgoing)
+            {
+                role = SpeakerRole.Outgoing;
+                autoRole = role;
+                sameRoleStreak = 1;
+            }
+            else if (line.Speaker == SpeakerRole.Incoming && isDemo)
+            {
+                role = SpeakerRole.Incoming;
                 autoRole = role;
                 sameRoleStreak = 1;
             }
@@ -310,17 +341,16 @@ internal static class NativeThreadPlanner
                 }
                 else
                 {
-                    double prevEnd = doc.Lines[i - 1].EndSeconds;
-                    double gap = line.StartSeconds - prevEnd;
-                    bool shouldKeepSame = sameRoleStreak < 2 && gap < 0.85 && rng.NextFloat() < 0.42f;
-                    if (shouldKeepSame)
-                    {
-                        sameRoleStreak++;
-                    }
-                    else
+                    // Alternate naturally so no monotonic 6-bubble single-side wall forms
+                    bool flip = sameRoleStreak >= 1 && (i % 2 == 1 || sameRoleStreak >= 2);
+                    if (flip)
                     {
                         autoRole = autoRole == SpeakerRole.Incoming ? SpeakerRole.Outgoing : SpeakerRole.Incoming;
                         sameRoleStreak = 1;
+                    }
+                    else
+                    {
+                        sameRoleStreak++;
                     }
                 }
                 role = autoRole;
@@ -328,6 +358,11 @@ internal static class NativeThreadPlanner
 
             AttachmentKind attachKind = line.Attachment?.Kind ?? AttachmentKind.None;
             LyricAttachment? attachment = line.Attachment;
+            if (attachKind == AttachmentKind.LocationMap && i != chosenInlineMapLineIndex)
+            {
+                attachKind = AttachmentKind.None;
+                attachment = null;
+            }
 
             // For arbitrary songs without explicit attachments, insert an occasional original non-location
             // AbstractCard so long tracks get visual rhythm without fabricating location metadata.
@@ -526,9 +561,11 @@ internal static class NativeThreadPlanner
 
     private static string ResolveThreadFontFamily(string? requested)
     {
-        if (string.IsNullOrWhiteSpace(requested))
+        if (string.IsNullOrWhiteSpace(requested) ||
+            string.Equals(requested.Trim(), "Segoe UI Variable", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(requested.Trim(), "Segoe UI", StringComparison.OrdinalIgnoreCase))
         {
-            return TextLayoutCache.DefaultFontFamily;
+            return "Inter";
         }
         return requested.Trim();
     }

@@ -44,25 +44,35 @@ public sealed class GpuRenderDevice : IDisposable
     public string AdapterDescription => _adapterDescription;
     public bool IsHardwareAdapter => _isHardwareAdapter;
 
+    /// <summary>
+    /// Re-entrant synchronization root serializing concurrent access to the shared Direct2D1/D3D11
+    /// immediate contexts and shared <see cref="ISceneRenderer"/> instances across the WPF Studio UI
+    /// thread and the live <c>MultiMonitorStageHost</c> background render thread.
+    /// </summary>
+    public object RenderSyncRoot { get; } = new();
+
     public bool RecoverIfDeviceLost()
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
-        if (_d3dDevice is null)
+        lock (RenderSyncRoot)
         {
+            if (_d3dDevice is null)
+            {
+                InitializeDeviceResources(forceWarp: false);
+                return true;
+            }
+
+            SharpGen.Runtime.Result reason = _d3dDevice.DeviceRemovedReason;
+            if (reason.Success)
+            {
+                return false;
+            }
+
+            ReleaseDeviceResources();
             InitializeDeviceResources(forceWarp: false);
             return true;
         }
-
-        SharpGen.Runtime.Result reason = _d3dDevice.DeviceRemovedReason;
-        if (reason.Success)
-        {
-            return false;
-        }
-
-        ReleaseDeviceResources();
-        InitializeDeviceResources(forceWarp: false);
-        return true;
     }
 
     public void Dispose()
@@ -116,6 +126,11 @@ public sealed class GpuRenderDevice : IDisposable
                 out _,
                 out _d3dContext).CheckError();
             _isHardwareAdapter = false;
+        }
+
+        using (ID3D11Multithread? multithread = _d3dDevice!.QueryInterfaceOrNull<ID3D11Multithread>())
+        {
+            multithread?.SetMultithreadProtected(true);
         }
 
         _dxgiDevice = _d3dDevice!.QueryInterface<IDXGIDevice>();

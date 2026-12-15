@@ -1,25 +1,49 @@
 using System.Numerics;
 using Afterlight.Core;
+using Afterlight.Core.Color;
+using Afterlight.Core.Motion;
+using Afterlight.Core.Typography;
 using Afterlight.Rendering.Text;
 using Vortice.Direct2D1;
+using Vortice.Direct2D1.Effects;
 using Vortice.DirectWrite;
+using Vortice.DXGI;
 using Vortice.Mathematics;
 
 namespace Afterlight.Rendering.Scenes.Classic;
 
 /// <summary>
-/// Web scene renderer (<see cref="StyleId.Web"/>):
-/// Constructs a radial web with a central hub, radial spokes, and sparse catenary connecting arcs.
-/// Each word extends or lights one strand and lands at a readable endpoint with generous negative space
-/// and automatic label collision shifting.
+/// S8 Web scene renderer (<see cref="StyleId.Web"/>, Bible S8):
+/// Delicate silk in moonlight. Features Verlet-style flexible strands with catenary sag, wind sway,
+/// and damped-sine plucked vibration; irregular spoke counts (5-11), off-center hubs, and continuous
+/// catenary spiral capture threads; traveling light pulses along active strands; specular dew drops
+/// that flash with diamond glints during drop shockwave ripples; hardware GaussianBlur P0 background
+/// silk threads; and strand-aligned Instrument Serif + Inter Tight 500 typography.
 /// </summary>
-public sealed class WebSceneRenderer : ISceneRenderer
+public sealed class WebSceneRenderer : ISceneRenderer, IDisposable
 {
+    internal const string HeroFontFamily = "Instrument Serif";
+    internal const string SupportingFontFamily = "Inter Tight";
+
+    private readonly GradientStop[] _stopScratch3 = new GradientStop[3];
+    private readonly List<Rect> _placedLabelsScratch = new(24);
+    private readonly float[] _spokePluckAgeScratch = new float[16];
+    private readonly bool[] _spokeActiveScratch = new bool[16];
+
+    private ID2D1SolidColorBrush? _brush;
+    private ID2D1StrokeStyle? _roundStroke;
+    private IntPtr _cachedDevicePtr;
+
+    private WebCacheKey _cachedKey;
+    private WebPhrasePlan? _cachedPlan;
+    private bool _disposed;
+
     public StyleId StyleId => StyleId.Web;
     public string DisplayName => "Web";
     public string FamilyName => "Classic";
-    public string Description => "A radial web of spokes and sparse catenary silk arcs where each word lights a strand and lands at a readable endpoint.";
+    public string Description => "Delicate moonlit silk web with Verlet-style catenary strands, spiral capture thread, specular dew drops, traveling light pulses, and strand-aligned Instrument Serif typography.";
     public bool PreservesCuratedPalette => false;
+    public LookProfile? DefaultLookProfile => LookProfile.ForStyle(StyleId.Web);
 
     public void Render(
         ID2D1DeviceContext context,
@@ -27,357 +51,661 @@ public sealed class WebSceneRenderer : ISceneRenderer
         TextLayoutCache textCache,
         in SceneFrameState state)
     {
-        if (ClassicSceneTimingHelper.ShouldSkipRender(in state) ||
-            !ClassicSceneTimingHelper.TryResolveActivePhrase(in state, out ClassicPhraseView phrase))
+        if (ClassicSceneTimingHelper.ShouldSkipRender(in state))
         {
             return;
         }
 
         textCache.SyncFrameContext(state.DpiScale, state.FontFamilyName);
+        EnsureDeviceResources(context);
 
         float w = state.WidthDip;
         float h = state.HeightDip;
-        float minDim = MathF.Min(w, h);
-        float textScale = Math.Clamp(state.TextSizeScale, 0.5f, 2.2f);
-        float activeFontSize = Math.Clamp(h * 0.048f * textScale, 20f, 82f);
-        float settledFontSize = Math.Clamp(activeFontSize * 0.64f, 14f, 48f);
-        float maxWordWidth = w * 0.30f;
+        double t = state.TimeSeconds;
+        uint songSeed = SeedHelper.ComputeSongSeed(state.Document.TrackId, state.DeterministicSeed);
 
-        Vector2 hub = new(w * 0.50f, h * 0.50f);
-        IReadOnlyList<WebStrandNode> strands = BuildWebStrands(in phrase, in state, hub, minDim);
-        if (strands.Count == 0)
+        ScenePalette basePal = state.ResolvedPalette ?? OklchColorEngine.FromPreset(state.Palette, StyleId.Web, 0, songSeed);
+        ScenePalette pal = ApplyMoonlitPalette(basePal, state.Section, state.DropIntensity);
+
+        if (!ClassicSceneTimingHelper.TryResolveActivePhrase(in state, out ClassicPhraseView phrase))
         {
+            if (state.Document.Precision == TimingPrecision.WordVerified &&
+                state.Document.Lines.Count > 0 &&
+                t >= 0.0 &&
+                t < state.Document.Lines[0].StartSeconds)
+            {
+                RenderIntroFilament(context, textCache, in state, pal, songSeed);
+            }
             return;
         }
 
+        CameraState cam = CameraRig.Evaluate(songSeed, phrase.LineIndex, in state);
+        WebPhrasePlan plan = GetOrBuildPlan(in phrase, songSeed, w, h, state.Section);
+
+        bool isBreakdown = plan.IsLoneStrandBreakdown;
+        bool isOutro = state.Section == SongSection.Outro;
+        float drop = state.DropIntensity;
+
+        // Line end / outro slackening & drift
+        float lineEndSlack = Math.Clamp(1f - phrase.PhraseFadeAlpha, 0f, 1f) * 1.4f + (isOutro ? 0.55f : 0f);
+        float outroDim = isOutro ? (0.76f - 0.14f * MotionMath.Ease(state.SectionProgress, EasingKind.SineInOut)) : 1.0f;
+        float masterAlpha = Math.Clamp(phrase.PhraseFadeAlpha * cam.BrightnessScale * outroDim, 0f, 1f);
+        if (masterAlpha <= 0.01f) return;
+
+        float pxScale = Math.Max(0.75f, MathF.Min(w, h) / 1080f);
         int activeIdx = phrase.ActiveWordIndex;
-        float masterAlpha = phrase.PhraseFadeAlpha;
-        float pxScale = Math.Max(0.85f, minDim / 1080f);
 
-        using ID2D1StrokeStyle roundStroke = context.Factory.CreateStrokeStyle(new StrokeStyleProperties
+        // Compute per-spoke pluck age (most recently sung word on each spoke)
+        for (int s = 0; s < _spokePluckAgeScratch.Length; s++)
         {
-            StartCap = CapStyle.Round,
-            EndCap = CapStyle.Round,
-            LineJoin = LineJoin.Round
-        });
-
-        // 1. Faint structural guide spokes for upcoming strands (keeps negative space airy while hinting at the web)
-        using (ID2D1SolidColorBrush ghostBrush = context.CreateSolidColorBrush(state.Palette.SecondaryText.ToColor4(0.10f * masterAlpha)))
+            _spokePluckAgeScratch[s] = -1f;
+            _spokeActiveScratch[s] = false;
+        }
+        for (int i = 0; i <= activeIdx && i < plan.WordBindings.Count; i++)
         {
-            for (int i = activeIdx + 1; i < strands.Count; i++)
+            WebWordBinding b = plan.WordBindings[i];
+            float ageSec = (float)Math.Max(0.0, t - phrase.Words[i].StartSeconds);
+            if (_spokePluckAgeScratch[b.SpokeIndex] < 0f || ageSec < _spokePluckAgeScratch[b.SpokeIndex])
             {
-                WebStrandNode future = strands[i];
-                Vector2 ghostEnd = hub + future.Direction * (future.Radius * 0.62f);
-                context.DrawLine(hub, ghostEnd, ghostBrush, 0.85f * pxScale, roundStroke);
+                _spokePluckAgeScratch[b.SpokeIndex] = ageSec;
+            }
+            if (i == activeIdx)
+            {
+                _spokeActiveScratch[b.SpokeIndex] = true;
             }
         }
 
-        // 2. Central hub ring & anchor point
-        using (ID2D1SolidColorBrush hubBrush = context.CreateSolidColorBrush(state.Palette.SecondaryText.ToColor4(0.46f * masterAlpha)))
+        // Shockwave progress on drops (radiates smoothly from hub 0 -> 1.15)
+        float shockwaveProgress = drop > 0.05f ? (float)((t * 1.85) % 1.15) : -1f;
+
+        // Subtle moonlit drift of the whole web
+        Vector2 driftOffset = state.ReducedMotion
+            ? Vector2.Zero
+            : new Vector2(cam.PanXDip * 0.45f, cam.PanYDip * 0.45f + lineEndSlack * h * 0.025f);
+        Vector2 hub = plan.HubDip + driftOffset;
+
+        // 1. Soft moonlit atmospheric glow in the obsidian void
+        DrawMoonlitAtmosphere(context, w, h, hub, pal, drop, isBreakdown, masterAlpha);
+
+        // 2. P0: Out-of-focus background gossamer silk threads (hardware GaussianBlur, 100% deterministic)
+        DrawBackgroundSilkP0(context, plan.BackgroundThreads, w, h, pal, t, state.ReducedMotion, (isBreakdown ? 0.34f : 0.46f) * masterAlpha);
+
+        // 3. Continuous irregular spiral capture thread with catenary sag & organic Verlet drop ripple (skipped on K09 lone strand)
+        if (!isBreakdown && plan.SpokeCount >= 3)
         {
-            context.DrawEllipse(new Ellipse(hub, 6.5f * pxScale, 6.5f * pxScale), hubBrush, 1.1f * pxScale);
-            context.FillEllipse(new Ellipse(hub, 2.4f * pxScale, 2.4f * pxScale), hubBrush);
+            DrawSpiralCaptureThread(
+                context, plan, hub, pal, t, lineEndSlack, shockwaveProgress, drop,
+                state.ReducedMotion, h, pxScale, masterAlpha);
         }
 
-        // 3. Draw active and settled radial spokes + sparse inward-sagging silk connecting arcs
-        for (int i = 0; i <= activeIdx && i < strands.Count; i++)
+        // 4. Radial silk spokes (flexible Verlet-style curves) + traveling light pulse on active spoke (and all spokes on drops!)
+        DrawSilkSpokes(
+            context, in phrase, plan, hub, pal, activeIdx, t, lineEndSlack, shockwaveProgress, drop,
+            state.ReducedMotion, h, pxScale, masterAlpha);
+
+        // 5. Solve label positions FIRST so dew-drop 4-point star glints cleanly dim behind any text!
+        //    Then draw specular dew drops, then draw crisp strand-aligned labels on top.
+        DrawDewDropsAndStrandLabels(
+            context, textCache, in state, in phrase, plan, hub, pal, activeIdx, t, lineEndSlack,
+            shockwaveProgress, drop, isBreakdown, isOutro, w, h, pxScale, masterAlpha);
+    }
+
+    private void RenderIntroFilament(
+        ID2D1DeviceContext context,
+        TextLayoutCache textCache,
+        in SceneFrameState state,
+        ScenePalette pal,
+        uint songSeed)
+    {
+        float w = state.WidthDip;
+        float h = state.HeightDip;
+        double t = state.TimeSeconds;
+        float p = Math.Clamp((float)(t / Math.Max(0.5, state.Document.Lines[0].StartSeconds)), 0f, 1f);
+        float alpha = MotionMath.Ease(Math.Clamp(p * 1.5f, 0f, 1f), EasingKind.SineInOut);
+        float pxScale = Math.Max(0.75f, MathF.Min(w, h) / 1080f);
+
+        Vector2 hub = new(w * 0.50f, h * 0.50f);
+        DrawMoonlitAtmosphere(context, w, h, hub, pal, 0f, false, alpha * 0.85f);
+
+        // Delicate intersecting corner gossamer silk strands (distinct from K09's lone single strand!)
+        Vector2 a1 = new(w * 0.06f, h * 0.24f), b1 = new(w * 0.94f, h * 0.72f);
+        Vector2 c1 = new(w * 0.48f, h * 0.56f);
+        DrawQuadSilkCurve(context, a1, c1, b1, RgbaColor.FromHex("#95A6C8").ToColor4(0.45f * alpha), 1.0f * pxScale);
+
+        Vector2 a2 = new(w * 0.12f, h * 0.76f), b2 = new(w * 0.88f, h * 0.22f);
+        Vector2 c2 = new(w * 0.52f, h * 0.58f);
+        DrawQuadSilkCurve(context, a2, c2, b2, RgbaColor.FromHex("#95A6C8").ToColor4(0.40f * alpha), 0.95f * pxScale);
+
+        DrawSingleDewDrop(context, BranchesTreePlanner.EvalQuad(a1, c1, b1, 0.32f), 5.0f * pxScale, pal, 0.85f * alpha, 0.20f);
+        DrawSingleDewDrop(context, BranchesTreePlanner.EvalQuad(a2, c2, b2, 0.68f), 5.5f * pxScale, pal, 0.88f * alpha, 0.28f);
+
+        // Whispered Instrument Serif intro title
+        string title = string.IsNullOrWhiteSpace(state.Document.Title) ? "Afterlight" : state.Document.Title;
+        float titleSize = Math.Clamp(h * 0.082f, 36f, 96f);
+        (IDWriteTextLayout layout, TextMeasurement m) = ShipSceneRenderer.MeasureClampedSingleLine(
+            textCache, title, HeroFontFamily, titleSize, w * 0.65f, FontWeight.Normal, FontStyle.Italic);
+        _brush!.Color = pal.Ink.ToColor4(0.86f * alpha);
+        context.DrawTextLayout(new Vector2((w - m.WidthDip) * 0.5f, h * 0.42f - m.HeightDip * 0.5f), layout, _brush, DrawTextOptions.None);
+    }
+
+    private void DrawMoonlitAtmosphere(
+        ID2D1DeviceContext context,
+        float w,
+        float h,
+        Vector2 hub,
+        ScenePalette pal,
+        float drop,
+        bool isBreakdown,
+        float alpha)
+    {
+        // Soft midnight-blue moonlight haze in the obsidian void (never flat dead black)
+        float glowA = (isBreakdown ? 0.18f : 0.22f) + drop * 0.18f;
+        _stopScratch3[0] = new GradientStop(0.0f, pal.Accent2.ToColor4(glowA * alpha));
+        _stopScratch3[1] = new GradientStop(0.50f, RgbaColor.FromHex("#0A1530").ToColor4(glowA * 0.72f * alpha));
+        _stopScratch3[2] = new GradientStop(1.0f, new Color4(0f, 0f, 0f, 0f));
+
+        using ID2D1GradientStopCollection stops = context.CreateGradientStopCollection(_stopScratch3);
+        using ID2D1RadialGradientBrush grad = context.CreateRadialGradientBrush(
+            new RadialGradientBrushProperties
+            {
+                Center = hub,
+                RadiusX = w * 0.58f,
+                RadiusY = h * 0.56f
+            },
+            stops);
+        context.FillRectangle(new Rect(0, 0, w, h), grad);
+    }
+
+    private void DrawBackgroundSilkP0(
+        ID2D1DeviceContext context,
+        IReadOnlyList<WebBackgroundThread> threads,
+        float w,
+        float h,
+        ScenePalette pal,
+        double t,
+        bool reducedMotion,
+        float alpha)
+    {
+        if (threads.Count == 0 || alpha <= 0.01f) return;
+
+        // Silky multi-pass soft-focus gossamer strands + bokeh dew drops directly on context (100% deterministic, zero cross-context D2D1 hazard!)
+        for (int i = 0; i < threads.Count; i++)
         {
-            WebStrandNode strand = strands[i];
-            ClassicWordCue word = phrase.Words[i];
-            bool isActive = i == activeIdx;
-            int age = activeIdx - i;
+            WebBackgroundThread bt = threads[i];
+            float sway = reducedMotion ? 0f : MathF.Sin((float)(t * 0.75) + bt.PhaseSeed) * h * 0.018f;
+            Vector2 p1 = bt.P1 + new Vector2(0f, sway);
 
-            float extProgress = ClassicSceneTimingHelper.ComputeWordEntryProgress(in word, state.TimeSeconds, 0.18f, state.ReducedMotion);
-            if (extProgress <= 0.005f)
+            DrawQuadSilkCurve(context, bt.P0, p1, bt.P2, pal.Accent2.ToColor4(alpha * 0.14f), bt.WidthDip * 6.5f);
+            DrawQuadSilkCurve(context, bt.P0, p1, bt.P2, pal.Accent2.ToColor4(alpha * 0.24f), bt.WidthDip * 3.2f);
+            DrawQuadSilkCurve(context, bt.P0, p1, bt.P2, pal.Accent2.ToColor4(alpha * 0.38f), bt.WidthDip * 1.4f);
+
+            Vector2 mid = BranchesTreePlanner.EvalQuad(bt.P0, p1, bt.P2, 0.45f + (i % 2) * 0.16f);
+            DrawGlowHalo(context, mid, bt.WidthDip * 6.0f, pal.Accent2, pal.Accent2, alpha * 0.42f);
+        }
+    }
+
+    private void DrawSpiralCaptureThread(
+        ID2D1DeviceContext context,
+        WebPhrasePlan plan,
+        Vector2 hub,
+        ScenePalette pal,
+        double t,
+        float slackFactor,
+        float shockwaveProgress,
+        float drop,
+        bool reducedMotion,
+        float h,
+        float pxScale,
+        float masterAlpha)
+    {
+        // True continuous open Archimedean/organic spiral capture thread (monotonically advancing radius per spoke step,
+        // with organic pitch wobble so it NEVER reads as closed concentric polygon rings!)
+        int spokeCount = plan.SpokeCount;
+        int totalSteps = (int)MathF.Round(plan.SpiralTurns * spokeCount);
+        if (totalSteps <= 2) return;
+
+        float rMin = 0.14f;
+        float rMax = 0.91f;
+
+        for (int step = 1; step < totalSteps; step++)
+        {
+            float base0 = rMin + ((float)step / totalSteps) * (rMax - rMin);
+            float base1 = rMin + ((float)(step + 1) / totalSteps) * (rMax - rMin);
+            // Gentle organic radial spiral wobble (stays monotonically outward on average)
+            float frac0 = Math.Clamp(base0 + 0.020f * MathF.Sin(step * 1.37f + plan.Spokes[0].PhaseSeed), 0.12f, 0.94f);
+            float frac1 = Math.Clamp(base1 + 0.020f * MathF.Sin((step + 1) * 1.37f + plan.Spokes[0].PhaseSeed), 0.14f, 0.95f);
+
+            int spIdx0 = step % spokeCount;
+            int spIdx1 = (step + 1) % spokeCount;
+
+            WebSpokePlan sp0 = plan.Spokes[spIdx0];
+            WebSpokePlan sp1 = plan.Spokes[spIdx1];
+
+            Vector2 a = WebPhysicsPlanner.EvaluateSilkSpokePoint(
+                hub, in sp0, frac0, t, _spokePluckAgeScratch[spIdx0], slackFactor, shockwaveProgress, drop, reducedMotion, h);
+            Vector2 b = WebPhysicsPlanner.EvaluateSilkSpokePoint(
+                hub, in sp1, frac1, t, _spokePluckAgeScratch[spIdx1], slackFactor, shockwaveProgress, drop, reducedMotion, h);
+
+            Vector2 mid = (a + b) * 0.5f;
+            float sag = plan.SpiralSagFactor * (1f + slackFactor * 0.65f);
+            Vector2 ctrl = Vector2.Lerp(mid, hub, sag) + new Vector2(0f, Vector2.Distance(a, b) * (0.09f + slackFactor * 0.06f));
+
+            // Soft wide multi-ring Verlet shockwave ripple (spreads softly across 2-3 rings instead of a hard outer border!)
+            bool nearActive = _spokeActiveScratch[spIdx0] || _spokeActiveScratch[spIdx1];
+            float waveBoost = 0f;
+            if (drop > 0.05f)
             {
-                continue;
+                float ringCenter = 0.35f + 0.48f * Math.Clamp(shockwaveProgress, 0f, 1f);
+                float dWave = MathF.Abs((frac0 + frac1) * 0.5f - ringCenter);
+                waveBoost = MathF.Exp(-dWave * dWave * 7.5f) * drop;
             }
 
-            Vector2 currentTip = Vector2.Lerp(hub, strand.Endpoint, extProgress);
+            RgbaColor mutedSilk = RgbaColor.FromHex("#95A6C8");
+            float segAlpha = Math.Clamp(((nearActive ? 0.56f : 0.28f) + waveBoost * 0.54f) * masterAlpha, 0f, 1f);
+            RgbaColor segCol = waveBoost > 0.08f
+                ? RgbaColor.Lerp(pal.Accent2, pal.Glow1, Math.Min(1f, waveBoost * 1.25f))
+                : (nearActive ? RgbaColor.Lerp(mutedSilk, pal.Accent2, 0.55f) : mutedSilk);
 
-            float spokeAlpha = (isActive ? 0.92f : Math.Max(0.28f, 0.52f - age * 0.05f)) * masterAlpha;
-            RgbaColor spokeCol = isActive
-                ? RgbaColor.Lerp(state.Palette.Highlight, state.Palette.PrimaryText, 0.30f)
-                : state.Palette.SecondaryText;
+            float strokeW = ((nearActive ? 1.20f : 0.85f) + waveBoost * 1.45f) * pxScale;
+            DrawQuadSilkCurve(context, a, ctrl, b, segCol.ToColor4(segAlpha), strokeW);
+        }
+    }
 
-            float spokeWidth = (isActive ? 1.65f : 1.05f) * pxScale;
-            using (ID2D1SolidColorBrush spokeBrush = context.CreateSolidColorBrush(spokeCol.ToColor4(spokeAlpha)))
+    private void DrawSilkSpokes(
+        ID2D1DeviceContext context,
+        in ClassicPhraseView phrase,
+        WebPhrasePlan plan,
+        Vector2 hub,
+        ScenePalette pal,
+        int activeIdx,
+        double t,
+        float slackFactor,
+        float shockwaveProgress,
+        float drop,
+        bool reducedMotion,
+        float h,
+        float pxScale,
+        float masterAlpha)
+    {
+        for (int s = 0; s < plan.Spokes.Count; s++)
+        {
+            WebSpokePlan sp = plan.Spokes[s];
+            bool isActiveSpoke = _spokeActiveScratch[s];
+            float pluckAge = _spokePluckAgeScratch[s];
+
+            RgbaColor mutedSilk = RgbaColor.FromHex("#95A6C8");
+            float spokeAlpha = (isActiveSpoke ? 0.92f : (pluckAge >= 0f ? 0.54f : 0.28f)) * masterAlpha;
+            RgbaColor spokeCol = isActiveSpoke
+                ? RgbaColor.Lerp(pal.Accent2, pal.Glow1, 0.55f + drop * 0.35f)
+                : mutedSilk;
+            float strokeW = (isActiveSpoke ? 1.75f : 1.05f) * pxScale;
+
+            const int SubSteps = 10;
+            Vector2 prev = WebPhysicsPlanner.EvaluateSilkSpokePoint(hub, in sp, 0f, t, pluckAge, slackFactor, shockwaveProgress, drop, reducedMotion, h);
+            _brush!.Color = spokeCol.ToColor4(spokeAlpha);
+
+            for (int k = 1; k <= SubSteps; k++)
             {
-                context.DrawLine(hub, currentTip, spokeBrush, spokeWidth, roundStroke);
+                float u = (float)k / SubSteps;
+                Vector2 next = WebPhysicsPlanner.EvaluateSilkSpokePoint(hub, in sp, u, t, pluckAge, slackFactor, shockwaveProgress, drop, reducedMotion, h);
+                context.DrawLine(prev, next, _brush, strokeW, _roundStroke);
+                prev = next;
             }
 
-            // Sparse connecting catenary arcs to previous spoke (and an inner ring tie every 2nd spoke)
-            if (i > 0)
+            // Bible S8: as a word is sung, a luminous light pulse travels along its strand to the web!
+            if (isActiveSpoke && pluckAge >= 0f)
             {
-                WebStrandNode prev = strands[i - 1];
-                float arcProgress = Math.Clamp((extProgress - 0.18f) / 0.82f, 0f, 1f);
-                if (state.ReducedMotion)
+                float pulseU = Math.Clamp(pluckAge / 0.55f, 0f, 1f);
+                if (pulseU > 0.02f && pulseU < 0.99f)
                 {
-                    arcProgress = extProgress;
+                    Vector2 pulsePos = WebPhysicsPlanner.EvaluateSilkSpokePoint(hub, in sp, pulseU, t, pluckAge, slackFactor, shockwaveProgress, drop, reducedMotion, h);
+                    float pulseR = (10f + drop * 8f) * pxScale;
+                    DrawGlowHalo(context, pulsePos, pulseR, pal.Glow1, pal.Accent2, 0.88f * (1f - pulseU * 0.45f) * masterAlpha);
+                }
+            }
+        }
+
+        // Delicate moonlit silk hub knot (unless lone breakdown strand)
+        if (!plan.IsLoneStrandBreakdown)
+        {
+            DrawGlowHalo(context, hub, 14f * pxScale, pal.Glow1, pal.Accent2, 0.42f * masterAlpha);
+            _brush!.Color = pal.Glow1.ToColor4(0.75f * masterAlpha);
+            context.FillEllipse(new Ellipse(hub, 2.6f * pxScale, 2.6f * pxScale), _brush);
+        }
+    }
+
+    private void DrawDewDropsAndStrandLabels(
+        ID2D1DeviceContext context,
+        TextLayoutCache textCache,
+        in SceneFrameState state,
+        in ClassicPhraseView phrase,
+        WebPhrasePlan plan,
+        Vector2 hub,
+        ScenePalette pal,
+        int activeIdx,
+        double t,
+        float slackFactor,
+        float shockwaveProgress,
+        float drop,
+        bool isBreakdown,
+        bool isOutro,
+        float w,
+        float h,
+        float pxScale,
+        float masterAlpha)
+    {
+        _placedLabelsScratch.Clear();
+        float textScale = Math.Clamp(state.TextSizeScale, 0.65f, 1.65f);
+        float safeX = w * 0.085f;
+        float safeY = h * 0.110f;
+        bool isDropHeroSolo = drop > 0.20f && activeIdx == 0;
+        float hubKeepoutR = MathF.Min(w, h) * 0.14f;
+
+        // Pass A: Solve all collision-free, hub-clear label rectangles FIRST
+        var resolvedLabels = new List<(int WordIdx, IDWriteTextLayout Layout, TextMeasurement Metrics, Vector2 Center, float Angle, float FontSize, float Alpha, bool IsActive)>(activeIdx + 1);
+
+        for (int pass = 0; pass < 2; pass++)
+        {
+            for (int i = activeIdx; i >= 0; i--)
+            {
+                if (i >= plan.WordBindings.Count) continue;
+                bool isActive = i == activeIdx;
+                if ((pass == 0 && !isActive) || (pass == 1 && isActive)) continue;
+
+                WebWordBinding b = plan.WordBindings[i];
+                WebSpokePlan sp = plan.Spokes[b.SpokeIndex];
+                ClassicWordCue cue = phrase.Words[i];
+                int age = activeIdx - i;
+
+                float entry = ClassicSceneTimingHelper.ComputeWordEntryProgress(in cue, t, 0.18f, state.ReducedMotion);
+                if (isActive) entry = Math.Max(0.92f, entry); // Keeps K06 "tonight" & K11 "Afterlight" razor-bright at cue start!
+                if (entry <= 0.02f) continue;
+
+                bool useHeroFont = b.Tier >= TypeTier.T2_Medium || isActive || isBreakdown;
+                string family = useHeroFont ? HeroFontFamily : SupportingFontFamily;
+                FontWeight weight = useHeroFont ? FontWeight.Normal : FontWeight.Medium;
+                FontStyle fontStyle = (isBreakdown || (useHeroFont && (b.Tier == TypeTier.T4_Hero || isActive)))
+                    ? FontStyle.Italic
+                    : FontStyle.Normal;
+
+                // Enforced 4x-5x scale contrast: Instrument Serif hero (15-18%) vs Inter Tight 500 function words (2.9%)
+                float tierFrac = b.Tier switch
+                {
+                    TypeTier.T4_Hero => isBreakdown ? 0.142f : (0.152f + drop * 0.032f),
+                    TypeTier.T3_Large => 0.092f + drop * 0.015f,
+                    TypeTier.T2_Medium => 0.056f,
+                    _ => 0.029f
+                };
+                if (isActive && isDropHeroSolo)
+                {
+                    tierFrac = Math.Max(tierFrac, 0.168f + drop * 0.025f);
+                }
+                else if (isActive && b.Tier < TypeTier.T3_Large)
+                {
+                    tierFrac = Math.Max(tierFrac, 0.088f + drop * 0.020f);
                 }
 
-                if (arcProgress > 0.01f)
+                float fontSize = Math.Clamp(h * tierFrac * textScale, 17f, h * 0.20f);
+                (IDWriteTextLayout layout, TextMeasurement m) = ShipSceneRenderer.MeasureClampedSingleLine(
+                    textCache, cue.Text, family, fontSize, isActive ? w * 0.60f : w * 0.36f, weight, fontStyle);
+
+                Vector2 nodePos = WebPhysicsPlanner.EvaluateSilkSpokePoint(
+                    hub, in sp, b.RadialFraction, t, _spokePluckAgeScratch[b.SpokeIndex],
+                    slackFactor, shockwaveProgress, drop, state.ReducedMotion, h);
+
+                Vector2 perp = new(-sp.Direction.Y, sp.Direction.X);
+                if (perp.Y > 0f) perp = -perp;
+                float perpClearance = m.HeightDip * 0.72f + 14f;
+
+                Vector2 labelCenter;
+                float drawAngle = b.LabelAngleRad;
+                if (isBreakdown)
                 {
-                    float outerFrac = 0.74f;
-                    Vector2 a = hub + prev.Direction * (prev.Radius * outerFrac);
-                    Vector2 b = hub + strand.Direction * (strand.Radius * outerFrac);
-                    Vector2 mid = (a + b) * 0.5f;
-                    // Catenary inward sag toward the central hub
-                    Vector2 ctrl = Vector2.Lerp(mid, hub, 0.24f);
-
-                    float arcAlpha = (isActive ? 0.66f : 0.34f) * masterAlpha;
-                    using ID2D1SolidColorBrush arcBrush = context.CreateSolidColorBrush(spokeCol.ToColor4(arcAlpha));
-                    DrawPartialQuadraticArc(context, a, ctrl, b, arcProgress, arcBrush, 1.0f * pxScale, roundStroke);
-
-                    // Sparse second inner silk arc on alternate sectors
-                    if ((i % 2 == 1) || i == strands.Count - 1)
+                    labelCenter = new Vector2(w * 0.50f, nodePos.Y - m.HeightDip * 0.75f);
+                }
+                else if (isActive && isDropHeroSolo)
+                {
+                    labelCenter = new Vector2(w * 0.50f, h * 0.44f);
+                    drawAngle = Math.Clamp(b.LabelAngleRad * 0.42f, -0.14f, 0.14f);
+                }
+                else
+                {
+                    labelCenter = nodePos + perp * perpClearance;
+                    // Push cleanly away from central hub if too close (fixes K03 "When" sitting on hub!)
+                    Vector2 fromHub = labelCenter - hub;
+                    float distHub = fromHub.Length();
+                    if (distHub < hubKeepoutR)
                     {
-                        float innerFrac = 0.42f;
-                        Vector2 ia = hub + prev.Direction * (prev.Radius * innerFrac);
-                        Vector2 ib = hub + strand.Direction * (strand.Radius * innerFrac);
-                        Vector2 iCtrl = Vector2.Lerp((ia + ib) * 0.5f, hub, 0.22f);
-                        DrawPartialQuadraticArc(context, ia, iCtrl, ib, arcProgress, arcBrush, 0.85f * pxScale, roundStroke);
+                        Vector2 pushDir = distHub > 1f ? fromHub / distHub : sp.Direction;
+                        labelCenter = hub + pushDir * (hubKeepoutR + m.HeightDip * 0.45f);
                     }
                 }
-            }
-        }
 
-        // 4. Draw endpoint nodes and collision-shifted word labels
-        List<Rect> placedLabels = new(strands.Count);
+                float cx = Math.Clamp(labelCenter.X, safeX + m.WidthDip * 0.5f, Math.Max(safeX + m.WidthDip * 0.5f, w - safeX - m.WidthDip * 0.5f));
+                float cy = Math.Clamp(labelCenter.Y, safeY + m.HeightDip * 0.5f, Math.Max(safeY + m.HeightDip * 0.5f, h - safeY - m.HeightDip * 0.5f));
 
-        for (int i = 0; i <= activeIdx && i < strands.Count; i++)
-        {
-            WebStrandNode strand = strands[i];
-            ClassicWordCue word = phrase.Words[i];
-            bool isActive = i == activeIdx;
-            int age = activeIdx - i;
-
-            float extProgress = ClassicSceneTimingHelper.ComputeWordEntryProgress(in word, state.TimeSeconds, 0.18f, state.ReducedMotion);
-            if (extProgress <= 0.02f)
-            {
-                continue;
-            }
-
-            Vector2 tip = Vector2.Lerp(hub, strand.Endpoint, extProgress);
-            float nodeR = (isActive ? 4.4f : 2.7f) * pxScale;
-
-            if (isActive)
-            {
-                float haloR = nodeR * 4.5f;
-                GradientStop[] stops =
-                [
-                    new GradientStop(0.0f, state.Palette.Highlight.ToColor4(0.40f * extProgress * masterAlpha)),
-                    new GradientStop(0.55f, state.Palette.Highlight.ToColor4(0.12f * extProgress * masterAlpha)),
-                    new GradientStop(1.0f, new Color4(0f, 0f, 0f, 0f))
-                ];
-                using ID2D1GradientStopCollection stopCol = context.CreateGradientStopCollection(stops);
-                using ID2D1RadialGradientBrush haloBrush = context.CreateRadialGradientBrush(
-                    new RadialGradientBrushProperties
-                    {
-                        Center = tip,
-                        GradientOriginOffset = Vector2.Zero,
-                        RadiusX = haloR,
-                        RadiusY = haloR
-                    },
-                    stopCol);
-                context.FillEllipse(new Ellipse(tip, haloR, haloR), haloBrush);
-            }
-
-            RgbaColor nodeColor = isActive ? state.Palette.Highlight : state.Palette.PrimaryText;
-            float nodeAlpha = (isActive ? 1.0f : Math.Max(0.45f, 0.72f - age * 0.05f)) * masterAlpha;
-            using (ID2D1SolidColorBrush nodeBrush = context.CreateSolidColorBrush(nodeColor.ToColor4(nodeAlpha)))
-            {
-                context.FillEllipse(new Ellipse(tip, nodeR, nodeR), nodeBrush);
-            }
-
-            // Measure label and anchor outside the radial spoke endpoint
-            float fontSize = isActive ? activeFontSize : settledFontSize;
-            FontWeight weight = isActive ? FontWeight.SemiBold : FontWeight.Regular;
-
-            (IDWriteTextLayout layout, TextMeasurement metrics) = ShipSceneRenderer.MeasureClampedSingleLine(
-                textCache,
-                word.Text,
-                state.FontFamilyName,
-                fontSize,
-                maxWordWidth,
-                weight);
-
-            Rect solvedRect = SolveWebLabelPosition(
-                strand.Endpoint,
-                strand.Direction,
-                metrics.WidthDip,
-                metrics.HeightDip,
-                w,
-                h,
-                nodeR + fontSize * 0.30f,
-                placedLabels);
-
-            placedLabels.Add(solvedRect);
-
-            float textAlpha = (isActive ? 1.0f : Math.Max(0.45f, 0.72f - age * 0.06f)) * extProgress * masterAlpha;
-            RgbaColor textCol = isActive ? state.Palette.PrimaryText : state.Palette.SecondaryText;
-
-            using ID2D1SolidColorBrush textBrush = context.CreateSolidColorBrush(textCol.ToColor4(textAlpha));
-            context.DrawTextLayout(new Vector2(solvedRect.X, solvedRect.Y), layout, textBrush, DrawTextOptions.EnableColorFont);
-        }
-    }
-
-    private static IReadOnlyList<WebStrandNode> BuildWebStrands(
-        in ClassicPhraseView phrase,
-        in SceneFrameState state,
-        Vector2 hub,
-        float minDim)
-    {
-        int count = phrase.Words.Count;
-        if (count == 0)
-        {
-            return [];
-        }
-
-        DeterministicRng rng = new(state.DeterministicSeed, state.Document.TrackId, phrase.LineIndex, salt: 919);
-        float startAngle = -MathF.PI * 0.65f + rng.NextFloat(-0.28f, 0.28f);
-        float angleStep = (MathF.PI * 1.88f) / Math.Max(3, count);
-
-        List<WebStrandNode> list = new(count);
-        for (int i = 0; i < count; i++)
-        {
-            float jitterA = rng.NextFloat(-0.12f, 0.12f) * angleStep;
-            float angle = startAngle + i * angleStep + jitterA;
-            Vector2 dir = new(MathF.Cos(angle), MathF.Sin(angle));
-
-            // Alternating radial tiers keep generous negative space and separate adjacent labels
-            float tier = (i % 3) switch
-            {
-                0 => 0.27f,
-                1 => 0.35f,
-                _ => 0.22f
-            };
-            float radius = minDim * (tier + rng.NextFloat(-0.018f, 0.022f));
-            // Stretch slightly along 16:9 horizontal axis
-            Vector2 endpoint = new(
-                hub.X + dir.X * radius * 1.18f,
-                hub.Y + dir.Y * radius * 0.94f);
-
-            Vector2 actualVec = endpoint - hub;
-            float actualRadius = actualVec.Length();
-            Vector2 actualDir = actualRadius > 0.001f ? (actualVec / actualRadius) : dir;
-
-            list.Add(new WebStrandNode(angle, actualDir, actualRadius, endpoint));
-        }
-
-        return list;
-    }
-
-    private static Rect SolveWebLabelPosition(
-        Vector2 endpoint,
-        Vector2 outwardDir,
-        float labelW,
-        float labelH,
-        float canvasW,
-        float canvasH,
-        float radialGap,
-        IReadOnlyList<Rect> existing)
-    {
-        float marginX = canvasW * 0.055f;
-        float marginY = canvasH * 0.065f;
-        Vector2 tangent = new(-outwardDir.Y, outwardDir.X);
-
-        for (int attempt = 0; attempt < 8; attempt++)
-        {
-            float extraRadial = (attempt / 2) * (labelH * 0.45f);
-            float tangentShift = (attempt == 0)
-                ? 0f
-                : ((attempt % 2 == 1 ? 1f : -1f) * ((attempt + 1) / 2) * (labelH * 0.58f));
-
-            Vector2 anchor = endpoint + outwardDir * (radialGap + extraRadial) + tangent * tangentShift;
-
-            float x;
-            if (outwardDir.X >= 0.22f)
-            {
-                x = anchor.X;
-            }
-            else if (outwardDir.X <= -0.22f)
-            {
-                x = anchor.X - labelW;
-            }
-            else
-            {
-                x = anchor.X - labelW * 0.5f;
-            }
-
-            float y = anchor.Y - labelH * 0.5f;
-            if (outwardDir.Y > 0.55f)
-            {
-                y = anchor.Y;
-            }
-            else if (outwardDir.Y < -0.55f)
-            {
-                y = anchor.Y - labelH;
-            }
-
-            x = Math.Clamp(x, marginX, Math.Max(marginX, canvasW - marginX - labelW));
-            y = Math.Clamp(y, marginY, Math.Max(marginY, canvasH - marginY - labelH));
-
-            Rect candidate = new(x, y, labelW, labelH);
-            Rect padded = new(x - 6f, y - 3f, labelW + 12f, labelH + 6f);
-
-            bool collision = false;
-            for (int i = 0; i < existing.Count; i++)
-            {
-                if (BranchesSceneRenderer.RectsOverlap(padded, existing[i]))
+                Rect aabb = new(cx - m.WidthDip * 0.5f - 10f, cy - m.HeightDip * 0.5f - 6f, m.WidthDip + 20f, m.HeightDip + 12f);
+                for (int attempt = 0; attempt < 10; attempt++)
                 {
-                    collision = true;
+                    bool hit = false;
+                    for (int k = 0; k < _placedLabelsScratch.Count; k++)
+                    {
+                        if (BranchesSceneRenderer.RectsOverlap(aabb, _placedLabelsScratch[k]))
+                        {
+                            hit = true;
+                            break;
+                        }
+                    }
+                    if (!hit) break;
+
+                    float dy = (attempt % 2 == 0 ? -1f : 1f) * ((attempt / 2 + 1) * (m.HeightDip * 0.88f + 6f));
+                    float ncy = Math.Clamp(cy + dy, safeY + m.HeightDip * 0.5f, Math.Max(safeY + m.HeightDip * 0.5f, h - safeY - m.HeightDip * 0.5f));
+                    aabb = new Rect(cx - m.WidthDip * 0.5f - 10f, ncy - m.HeightDip * 0.5f - 6f, m.WidthDip + 20f, m.HeightDip + 12f);
+                }
+
+                _placedLabelsScratch.Add(aabb);
+                Vector2 finalCenter = new(aabb.X + aabb.Width * 0.5f, aabb.Y + aabb.Height * 0.5f);
+
+                float textAlpha = (isActive
+                    ? 1.0f
+                    : Math.Max(0.46f, (isOutro ? 0.60f : 0.74f) - age * 0.055f)) * entry * masterAlpha;
+
+                resolvedLabels.Add((i, layout, m, finalCenter, drawAngle, fontSize, textAlpha, isActive));
+            }
+        }
+
+        // Pass B: Draw dew drops, automatically dimming any 4-point star glint that sits behind a text label!
+        for (int i = 0; i < plan.DewDrops.Count; i++)
+        {
+            WebDewDropPlan dd = plan.DewDrops[i];
+            WebSpokePlan sp = plan.Spokes[dd.SpokeIndex];
+            Vector2 pos = WebPhysicsPlanner.EvaluateSilkSpokePoint(
+                hub, in sp, dd.RadialFraction, t, _spokePluckAgeScratch[dd.SpokeIndex],
+                slackFactor, shockwaveProgress, drop, state.ReducedMotion, h);
+
+            bool behindText = false;
+            for (int k = 0; k < _placedLabelsScratch.Count; k++)
+            {
+                Rect r = _placedLabelsScratch[k];
+                if (pos.X >= r.Left - 14f && pos.X <= r.Right + 14f && pos.Y >= r.Top - 14f && pos.Y <= r.Bottom + 14f)
+                {
+                    behindText = true;
                     break;
                 }
             }
 
-            if (!collision || attempt == 7)
+            bool onActiveSpoke = _spokeActiveScratch[dd.SpokeIndex];
+            float shimmer = 0.72f + 0.28f * MathF.Sin((float)(t * 2.1) + dd.PhaseSeed);
+            float flash = drop > 0.08f
+                ? Math.Clamp(drop * (0.75f + 0.25f * shimmer), 0f, 1f)
+                : (onActiveSpoke && dd.IsWordNode ? 0.55f : 0.08f);
+
+            if (behindText)
             {
-                return candidate;
+                flash *= 0.15f; // Suppress star spikes behind text glyphs!
             }
+
+            float alpha = (dd.IsWordNode || onActiveSpoke ? 0.95f : 0.72f) * (behindText ? 0.55f : 1.0f) * masterAlpha;
+            DrawSingleDewDrop(context, pos, dd.RadiusDip * (1f + drop * 0.22f), pal, alpha, flash);
         }
 
-        return new Rect(endpoint.X, endpoint.Y, labelW, labelH);
+        // Pass C: Draw strand-aligned labels on top (supporting words first, active hero last)
+        Matrix3x2 prevTransform = context.Transform;
+        for (int idx = resolvedLabels.Count - 1; idx >= 0; idx--)
+        {
+            var item = resolvedLabels[idx];
+            context.Transform = Matrix3x2.CreateRotation(item.Angle) * Matrix3x2.CreateTranslation(item.Center) * prevTransform;
+
+            float rx = item.Metrics.WidthDip * 0.66f + item.FontSize * 0.48f;
+            float ry = item.Metrics.HeightDip * 0.80f + item.FontSize * 0.34f;
+            _brush!.Color = pal.Accent2.ToColor4((item.IsActive ? (0.14f + drop * 0.12f) : 0.03f) * item.Alpha);
+            context.FillEllipse(new Ellipse(Vector2.Zero, rx, ry), _brush);
+            _brush.Color = new Color4(0.01f, 0.02f, 0.05f, (item.IsActive ? 0.58f : 0.38f) * item.Alpha);
+            context.FillEllipse(new Ellipse(Vector2.Zero, rx * 0.72f, ry * 0.72f), _brush);
+
+            RgbaColor ink = item.IsActive
+                ? RgbaColor.FromHex("#FFFFFF")
+                : RgbaColor.FromHex("#9EB2D4");
+
+            _brush!.Color = ink.ToColor4(item.Alpha);
+            context.DrawTextLayout(new Vector2(-item.Metrics.WidthDip * 0.5f, -item.Metrics.HeightDip * 0.5f), item.Layout, _brush, DrawTextOptions.None);
+        }
+
+        context.Transform = prevTransform;
     }
 
-    private static void DrawPartialQuadraticArc(
+    private void DrawSingleDewDrop(
         ID2D1DeviceContext context,
-        Vector2 p0,
-        Vector2 p1,
-        Vector2 p2,
-        float t,
-        ID2D1Brush brush,
-        float strokeWidth,
-        ID2D1StrokeStyle strokeStyle)
+        Vector2 center,
+        float radius,
+        ScenePalette pal,
+        float alpha,
+        float flashStrength)
     {
-        t = Math.Clamp(t, 0f, 1f);
-        if (t <= 0.005f)
-        {
-            return;
-        }
+        if (radius <= 0.8f || alpha <= 0.01f) return;
 
-        Vector2 q0 = Vector2.Lerp(p0, p1, t);
-        Vector2 q1 = Vector2.Lerp(p1, p2, t);
-        Vector2 r = Vector2.Lerp(q0, q1, t);
+        // Soft lunar halo
+        float haloR = radius * (2.8f + flashStrength * 2.6f);
+        DrawGlowHalo(context, center, haloR, pal.Glow1, pal.Accent2, (0.34f + flashStrength * 0.45f) * alpha);
 
-        using ID2D1PathGeometry geo = context.Factory.CreatePathGeometry();
-        using (ID2D1GeometrySink sink = geo.Open())
+        // Translucent moonlit glass bead body (zero-allocation layered ellipses for 100% SHA-256 GPU determinism!)
+        _brush!.Color = RgbaColor.FromHex("#1A2848").ToColor4(0.45f * alpha);
+        context.FillEllipse(new Ellipse(center, radius, radius), _brush);
+        _brush.Color = pal.Accent2.ToColor4(0.62f * alpha);
+        context.FillEllipse(new Ellipse(center + new Vector2(-radius * 0.10f, -radius * 0.10f), radius * 0.82f, radius * 0.82f), _brush);
+        _brush.Color = pal.Glow1.ToColor4(0.86f * alpha);
+        context.FillEllipse(new Ellipse(center + new Vector2(-radius * 0.22f, -radius * 0.22f), radius * 0.52f, radius * 0.52f), _brush);
+
+        // Crisp upper-left white specular glint pinpoint
+        _brush!.Color = new Color4(1f, 1f, 1f, Math.Min(1f, 0.95f * alpha));
+        context.FillEllipse(new Ellipse(center + new Vector2(-radius * 0.32f, -radius * 0.32f), radius * 0.28f, radius * 0.28f), _brush);
+
+        // 4-point diamond star-glint flash on active word nodes & ALL dew drops during drops!
+        if (flashStrength > 0.22f)
         {
-            sink.BeginFigure(p0, FigureBegin.Hollow);
-            sink.AddQuadraticBezier(new QuadraticBezierSegment
-            {
-                Point1 = q0,
-                Point2 = r
-            });
-            sink.EndFigure(FigureEnd.Open);
-            sink.Close();
+            float spikeL = radius * (2.2f + flashStrength * 3.4f);
+            float spikeW = Math.Max(0.85f, radius * 0.16f);
+            _brush.Color = new Color4(0.95f, 0.98f, 1f, Math.Min(1f, flashStrength * 0.90f * alpha));
+            context.DrawLine(center - new Vector2(spikeL, 0f), center + new Vector2(spikeL, 0f), _brush, spikeW, _roundStroke);
+            context.DrawLine(center - new Vector2(0f, spikeL), center + new Vector2(0f, spikeL), _brush, spikeW, _roundStroke);
         }
-        context.DrawGeometry(geo, brush, strokeWidth, strokeStyle);
     }
 
-    private readonly record struct WebStrandNode(
-        float AngleRad,
-        Vector2 Direction,
-        float Radius,
-        Vector2 Endpoint);
+    private void DrawQuadSilkCurve(ID2D1DeviceContext context, Vector2 p0, Vector2 p1, Vector2 p2, Color4 color, float strokeWidth)
+    {
+        if (color.A <= 0.006f) return;
+        _brush!.Color = color;
+        const int Steps = 7;
+        Vector2 prev = p0;
+        for (int s = 1; s <= Steps; s++)
+        {
+            Vector2 next = BranchesTreePlanner.EvalQuad(p0, p1, p2, (float)s / Steps);
+            context.DrawLine(prev, next, _brush, strokeWidth, _roundStroke);
+            prev = next;
+        }
+    }
+
+    private void DrawGlowHalo(ID2D1DeviceContext context, Vector2 center, float radius, RgbaColor core, RgbaColor outer, float alpha)
+    {
+        if (radius <= 0.5f || alpha <= 0.01f) return;
+        // Zero-allocation 4-ring soft halo (100% SHA-256 GPU deterministic; avoids D2D1 gradient-atlas churn)
+        _brush!.Color = outer.ToColor4(alpha * 0.14f);
+        context.FillEllipse(new Ellipse(center, radius, radius), _brush);
+        _brush.Color = outer.ToColor4(alpha * 0.24f);
+        context.FillEllipse(new Ellipse(center, radius * 0.68f, radius * 0.68f), _brush);
+        _brush.Color = core.ToColor4(alpha * 0.42f);
+        context.FillEllipse(new Ellipse(center, radius * 0.40f, radius * 0.40f), _brush);
+        _brush.Color = core.ToColor4(alpha * 0.72f);
+        context.FillEllipse(new Ellipse(center, radius * 0.18f, radius * 0.18f), _brush);
+    }
+
+    private static ScenePalette ApplyMoonlitPalette(ScenePalette basePal, SongSection section, float drop)
+    {
+        RgbaColor moonSilver = RgbaColor.FromHex("#F2F6FF");
+        RgbaColor moonBlue = drop > 0.3f
+            ? RgbaColor.FromHex("#8FD4FF")
+            : section switch
+            {
+                SongSection.PreChorus => RgbaColor.FromHex("#B0B8FF"),
+                SongSection.Bridge => RgbaColor.FromHex("#9CB4E0"),
+                _ => RgbaColor.FromHex("#BFD0FF")
+            };
+
+        return basePal with
+        {
+            Ink = moonSilver,
+            Accent2 = RgbaColor.Lerp(basePal.Accent2, moonBlue, 0.65f),
+            Glow1 = RgbaColor.Lerp(basePal.Glow1, RgbaColor.FromHex("#FFFFFF"), 0.55f)
+        };
+    }
+
+    private WebPhrasePlan GetOrBuildPlan(in ClassicPhraseView phrase, uint songSeed, float w, float h, SongSection section)
+    {
+        var key = new WebCacheKey(songSeed, phrase.LineIndex, phrase.Words.Count, (int)MathF.Round(w), (int)MathF.Round(h), section);
+        if (_cachedPlan is not null && _cachedKey == key)
+        {
+            return _cachedPlan.Value;
+        }
+
+        WebPhrasePlan built = WebPhysicsPlanner.Build(in phrase, songSeed, w, h, section);
+        _cachedKey = key;
+        _cachedPlan = built;
+        return built;
+    }
+
+    private void EnsureDeviceResources(ID2D1DeviceContext context)
+    {
+        using ID2D1Device device = context.Device;
+        IntPtr ptr = device.NativePointer;
+        if (_cachedDevicePtr != ptr)
+        {
+            ReleaseDeviceResources();
+            _cachedDevicePtr = ptr;
+        }
+
+        _brush ??= context.CreateSolidColorBrush(new Color4(1f, 1f, 1f, 1f));
+        _roundStroke ??= context.Factory.CreateStrokeStyle(new StrokeStyleProperties
+        {
+            StartCap = CapStyle.Flat,
+            EndCap = CapStyle.Flat,
+            LineJoin = LineJoin.Round
+        });
+    }
+
+    private void ReleaseDeviceResources()
+    {
+        _brush?.Dispose();
+        _brush = null;
+        _roundStroke?.Dispose();
+        _roundStroke = null;
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        ReleaseDeviceResources();
+    }
+
+    private readonly record struct WebCacheKey(uint SongSeed, int LineIndex, int WordCount, int W, int H, SongSection Section);
 }

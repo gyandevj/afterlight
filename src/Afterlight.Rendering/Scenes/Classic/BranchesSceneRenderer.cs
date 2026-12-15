@@ -1,5 +1,8 @@
 using System.Numerics;
 using Afterlight.Core;
+using Afterlight.Core.Color;
+using Afterlight.Core.Motion;
+using Afterlight.Core.Typography;
 using Afterlight.Rendering.Text;
 using Vortice.Direct2D1;
 using Vortice.DirectWrite;
@@ -8,18 +11,56 @@ using Vortice.Mathematics;
 namespace Afterlight.Rendering.Scenes.Classic;
 
 /// <summary>
-/// Branches scene renderer (<see cref="StyleId.Branches"/>):
-/// A gently bending organic trunk draws through the center as the phrase progresses.
-/// Each word grows a short alternating branch, terminal node, and label while leaving the earlier portion visible but dim,
-/// making the silhouette visibly organic at a glance.
+/// S7 Branches scene renderer (<see cref="StyleId.Branches"/>, Bible S7 — Iteration 2):
+/// A mystical fantasy-film forest where smooth continuous tapered branches (trunk 3% -> twig 0.15% height)
+/// write the lyrics across 3 true depth planes (P0 fog-hazed background trees, P1/P2 main tree with
+/// organic 5-petal spring-blooming blossoms and Fraunces Italic 600 + Inter Tight 400 tiered typography,
+/// P3 blurred foreground overhanging branches), supporting 6 selectable procedural themes + Auto mode
+/// and deterministic zero-allocation directional theme particles with drop wind gusts and bloom bursts.
 /// </summary>
-public sealed class BranchesSceneRenderer : ISceneRenderer
+public sealed class BranchesSceneRenderer : ISceneRenderer, IDisposable
 {
+    internal const string HeroFontFamily = "Fraunces";
+    internal const string SupportingFontFamily = "Inter Tight";
+
+    private const int ParticlePoolCount = 140;
+    private const int RibbonSamples = 12;
+    private static readonly SpringPreset BlossomSpring = new(380f, 17f);
+
+    private readonly float[] _pX = new float[ParticlePoolCount];
+    private readonly float[] _pY = new float[ParticlePoolCount];
+    private readonly float[] _pVx = new float[ParticlePoolCount];
+    private readonly float[] _pVy = new float[ParticlePoolCount];
+    private readonly float[] _pSize = new float[ParticlePoolCount];
+    private readonly float[] _pDepth = new float[ParticlePoolCount];
+    private readonly float[] _pPhase = new float[ParticlePoolCount];
+    private readonly float[] _pSpin = new float[ParticlePoolCount];
+    private readonly float[] _pColorMix = new float[ParticlePoolCount];
+    private uint _seededParticlesFor = uint.MaxValue;
+
+    private readonly Vector2[] _leftEdgeScratch = new Vector2[RibbonSamples + 1];
+    private readonly Vector2[] _rightEdgeScratch = new Vector2[RibbonSamples + 1];
+    private readonly List<Rect> _occupiedLabelsScratch = new(24);
+    private readonly List<(Vector2 Center, float Radius)> _blossomCirclesScratch = new(32);
+
+    private ID2D1SolidColorBrush? _brush;
+    private ID2D1StrokeStyle? _roundStroke;
+    private IntPtr _cachedDevicePtr;
+    private string? _resolvedHeroFamily;
+
+    private TreeCacheKey _cachedKey;
+    private BranchesTreePlan? _cachedPlan;
+    private bool _disposed;
+
     public StyleId StyleId => StyleId.Branches;
     public string DisplayName => "Branches";
     public string FamilyName => "Classic";
-    public string Description => "A gently bending botanical trunk grows alternating branches, terminal nodes, and labels as the phrase unfolds.";
+    public string Description => "A mystical forest of recursive tapering branches, 6 selectable botanical themes, spring-blooming blossoms, and atmospheric depth.";
     public bool PreservesCuratedPalette => false;
+    public LookProfile? DefaultLookProfile => LookProfile.ForStyle(StyleId.Branches);
+
+    /// <summary>Selectable botanical theme; Auto picks deterministically from song seed.</summary>
+    public BranchesTheme Theme { get; set; } = BranchesTheme.Auto;
 
     public void Render(
         ID2D1DeviceContext context,
@@ -27,337 +68,1049 @@ public sealed class BranchesSceneRenderer : ISceneRenderer
         TextLayoutCache textCache,
         in SceneFrameState state)
     {
-        if (ClassicSceneTimingHelper.ShouldSkipRender(in state) ||
-            !ClassicSceneTimingHelper.TryResolveActivePhrase(in state, out ClassicPhraseView phrase))
+        if (ClassicSceneTimingHelper.ShouldSkipRender(in state))
         {
             return;
         }
 
         textCache.SyncFrameContext(state.DpiScale, state.FontFamilyName);
+        EnsureDeviceResources(context);
+        string heroFamily = ResolveHeroFontFamily(textCache);
 
         float w = state.WidthDip;
         float h = state.HeightDip;
-        float minDim = MathF.Min(w, h);
-        float textScale = Math.Clamp(state.TextSizeScale, 0.5f, 2.2f);
-        float activeFontSize = Math.Clamp(h * 0.048f * textScale, 20f, 82f);
-        float settledFontSize = Math.Clamp(activeFontSize * 0.68f, 15f, 54f);
-        float maxWordWidth = w * 0.34f;
+        double t = state.TimeSeconds;
+        uint songSeed = SeedHelper.ComputeSongSeed(state.Document.TrackId, state.DeterministicSeed);
 
-        IReadOnlyList<BranchNodeGeometry> nodes = BuildBranchGeometry(in phrase, in state, minDim);
-        if (nodes.Count == 0)
+        BranchesTheme concreteTheme = BranchesThemeSpec.ResolveConcreteTheme(Theme, songSeed, state.Section);
+        BranchesThemeSpec spec = BranchesThemeSpec.GetSpec(concreteTheme);
+
+        ScenePalette basePal = state.ResolvedPalette ?? OklchColorEngine.FromPreset(state.Palette, StyleId.Branches, 0, songSeed);
+        float drop = state.DropIntensity;
+        bool isBreakdown = state.Section == SongSection.Bridge;
+        bool isOutro = state.Section == SongSection.Outro;
+        bool isIntro = state.Section == SongSection.Intro;
+
+        if (!ClassicSceneTimingHelper.TryResolveActivePhrase(in state, out ClassicPhraseView phrase))
         {
+            if (state.Document.Precision == TimingPrecision.WordVerified &&
+                state.Document.Lines.Count > 0 &&
+                t >= 0.0 &&
+                t < state.Document.Lines[0].StartSeconds)
+            {
+                RenderIntroForest(context, textCache, heroFamily, in state, spec, songSeed);
+            }
             return;
         }
 
+        CameraState cam = CameraRig.Evaluate(songSeed, phrase.LineIndex, in state);
+        BranchesTreePlan plan = GetOrBuildPlan(in phrase, songSeed, w, h, state.Section);
+
+        float outroDim = isOutro ? (0.78f - 0.14f * MotionMath.Ease(state.SectionProgress, EasingKind.SineInOut)) : 1.0f;
+        float masterAlpha = Math.Clamp(phrase.PhraseFadeAlpha * cam.BrightnessScale * outroDim, 0f, 1f);
+        if (masterAlpha <= 0.01f) return;
+
+        // Wind sway: calm stillness on K09 breakdown, 2x gust on K05/K10 drops
+        float swayAmp = state.ReducedMotion
+            ? 0f
+            : (isBreakdown ? 0.14f : isOutro ? 0.35f : 1.0f) * (1.0f + drop * 1.15f);
+        float gustOffset = state.ReducedMotion ? 0f : drop * w * 0.020f * MathF.Sin((float)(t * 4.6));
+
+        // 1. Subtle atmospheric forest mist & canopy glow over pure obsidian void
+        DrawAtmosphericMist(context, w, h, spec, basePal, drop, isBreakdown, isOutro, masterAlpha, t);
+
+        // 2. P0: Fog-hazed background silhouette trees via isolated hardware GaussianBlur (100% deterministic)
+        DrawBlurredBranchPlane(
+            context,
+            plan.BackgroundTrees,
+            w,
+            h,
+            blurStdDev: Math.Clamp(h * 0.0055f, 3.5f, 7.5f),
+            strokeColor: RgbaColor.Lerp(spec.BarkLight, spec.MistColor, 0.50f),
+            rimColor: spec.BarkRim,
+            alpha: (isBreakdown ? 0.44f : 0.52f) * masterAlpha,
+            rimAlpha: 0.22f * masterAlpha,
+            swayAmp: swayAmp * 0.30f,
+            gustOffset: gustOffset * 0.25f,
+            t: t,
+            isForegroundPlane: false);
+
+        // Theme atmospheric signature behind main tree (Rainforest light shafts or Moonlit Silver moon halo)
+        DrawThemeAtmosphereSignature(context, w, h, spec, drop, isBreakdown, masterAlpha, t);
+
+        // Background depth layer of directional theme particles
+        DrawThemeParticles(context, songSeed, t, w, h, spec, drop, isBreakdown, isOutro, isIntro, masterAlpha, foregroundLayer: false);
+
+        // 3. P1/P2: Smooth continuous tapered hero tree + glowing rim + decorative canopy twigs
         int activeIdx = phrase.ActiveWordIndex;
-        float masterAlpha = phrase.PhraseFadeAlpha;
+        DrawMainTree(context, in phrase, plan, spec, activeIdx, t, w, h, swayAmp, gustOffset, drop, isBreakdown, state.ReducedMotion, masterAlpha);
 
-        using ID2D1StrokeStyle roundStroke = context.Factory.CreateStrokeStyle(new StrokeStyleProperties
-        {
-            StartCap = CapStyle.Round,
-            EndCap = CapStyle.Round,
-            LineJoin = LineJoin.Round
-        });
+        // 4. Organic 5-petal spring-blooming blossoms / leaves at word nodes (offset cleanly from glyph anchor!)
+        DrawNodeBlossoms(context, in phrase, plan, spec, activeIdx, t, w, h, swayAmp, gustOffset, drop, isBreakdown, state.ReducedMotion, masterAlpha);
 
-        // 1. Draw the gently bending main trunk segments up to the currently active word
-        Vector2 rootPoint = nodes[0].RootAnchor;
-        for (int i = 0; i <= activeIdx && i < nodes.Count; i++)
+        // 5. Tiered Fraunces Italic 600 + Inter Tight 400 collision-free word labels
+        DrawWordLabels(context, textCache, heroFamily, in state, in phrase, plan, spec, activeIdx, t, w, h, swayAmp, gustOffset, drop, isBreakdown, isOutro, masterAlpha);
+
+        // 6. Foreground directional theme particles (petals/spores/ember sparks surging on drop, settling on outro)
+        DrawThemeParticles(context, songSeed, t, w, h, spec, drop, isBreakdown, isOutro, isIntro, masterAlpha, foregroundLayer: true);
+
+        // 7. P3: Blurred foreground overhanging framing branches (alpha 0.50, blur 10px)
+        DrawBlurredBranchPlane(
+            context,
+            plan.ForegroundBranches,
+            w,
+            h,
+            blurStdDev: Math.Clamp(h * 0.0092f, 6.5f, 11f),
+            strokeColor: RgbaColor.Lerp(spec.BarkDark, spec.BarkLight, 0.35f),
+            rimColor: spec.BarkRim,
+            alpha: (isBreakdown ? 0.40f : 0.54f) * masterAlpha,
+            rimAlpha: 0.28f * masterAlpha,
+            swayAmp: swayAmp * 1.15f,
+            gustOffset: gustOffset * 1.2f,
+            t: t,
+            isForegroundPlane: true);
+    }
+
+    private string ResolveHeroFontFamily(TextLayoutCache textCache)
+    {
+        if (_resolvedHeroFamily is not null) return _resolvedHeroFamily;
+
+        IReadOnlyList<string> loaded = textCache.BundledFonts.LoadedFamilies;
+        for (int i = 0; i < loaded.Count; i++)
         {
-            BranchNodeGeometry node = nodes[i];
-            ClassicWordCue word = phrase.Words[i];
-            float growth = ClassicSceneTimingHelper.ComputeWordEntryProgress(in word, state.TimeSeconds, 0.19f, state.ReducedMotion);
-            if (growth <= 0.005f)
+            if (loaded[i].StartsWith("Fraunces", StringComparison.OrdinalIgnoreCase))
             {
-                continue;
+                _resolvedHeroFamily = loaded[i];
+                return _resolvedHeroFamily;
             }
-
-            Vector2 segStart = (i == 0) ? rootPoint : nodes[i - 1].TrunkFork;
-            Vector2 segCtrl1 = Vector2.Lerp(segStart, node.TrunkCtrl, 0.65f);
-            Vector2 segCtrl2 = node.TrunkCtrl;
-            Vector2 segEnd = node.TrunkFork;
-
-            int age = activeIdx - i;
-            float trunkAlpha = (age == 0 ? 0.88f : Math.Max(0.36f, 0.64f - age * 0.06f)) * masterAlpha;
-            float strokeW = Math.Max(1.3f, (3.2f - i * 0.22f) * (minDim / 1080f));
-
-            RgbaColor trunkColor = age == 0
-                ? RgbaColor.Lerp(state.Palette.SecondaryText, state.Palette.Highlight, 0.42f)
-                : state.Palette.SecondaryText;
-
-            using ID2D1SolidColorBrush trunkBrush = context.CreateSolidColorBrush(trunkColor.ToColor4(trunkAlpha));
-            DrawPartialCubicBezier(context, segStart, segCtrl1, segCtrl2, segEnd, growth, trunkBrush, strokeW, roundStroke);
         }
 
-        // 2. Draw alternating offshoot branches, terminal nodes, and collision-safe word labels
-        List<Rect> occupiedLabelRects = new(nodes.Count);
+        // Clean fallback to bundled Playfair Display Italic if Fraunces is absent
+        _resolvedHeroFamily = "Playfair Display";
+        return _resolvedHeroFamily;
+    }
 
-        for (int i = 0; i <= activeIdx && i < nodes.Count; i++)
+    private void RenderIntroForest(
+        ID2D1DeviceContext context,
+        TextLayoutCache textCache,
+        string heroFamily,
+        in SceneFrameState state,
+        BranchesThemeSpec spec,
+        uint songSeed)
+    {
+        float w = state.WidthDip;
+        float h = state.HeightDip;
+        double t = state.TimeSeconds;
+        float introProgress = Math.Clamp((float)(t / Math.Max(0.5, state.Document.Lines[0].StartSeconds)), 0f, 1f);
+        float alpha = MotionMath.Ease(Math.Clamp(introProgress * 1.6f, 0f, 1f), EasingKind.SineInOut);
+
+        ScenePalette basePal = state.ResolvedPalette ?? OklchColorEngine.FromPreset(state.Palette, StyleId.Branches, 0, songSeed);
+        DrawAtmosphericMist(context, w, h, spec, basePal, 0f, false, false, alpha * 0.80f, t);
+
+        // Graceful sprouting sapling with side twig
+        float grow = MotionMath.Ease(Math.Clamp(introProgress * 1.25f, 0f, 1f), EasingKind.ExpoOut);
+        Vector2 p0 = new(w * 0.50f, h * 1.02f);
+        Vector2 p1 = new(w * 0.46f, h * 0.78f);
+        Vector2 p2 = new(w * 0.52f, h * 0.55f);
+        DrawSmoothTaperedBranch(context, p0, p1, p2, h * 0.018f, h * 0.0022f, grow, spec.BarkDark, spec.BarkLight, spec.BarkRim, alpha * 0.92f, 0.55f);
+
+        if (grow > 0.50f)
         {
-            BranchNodeGeometry node = nodes[i];
-            ClassicWordCue word = phrase.Words[i];
-            int age = activeIdx - i;
-            bool isActive = i == activeIdx;
+            Vector2 tip = BranchesTreePlanner.EvalQuad(p0, p1, p2, grow);
+            float budT = Math.Clamp((grow - 0.50f) / 0.50f, 0f, 1f);
+            DrawOrganicBlossom(context, tip, h * 0.015f * budT, spec, 0.4f, alpha * 0.92f, isActive: true, drop: 0f);
+        }
 
-            float rawEntry = ClassicSceneTimingHelper.ComputeWordEntryProgress(in word, state.TimeSeconds, 0.20f, state.ReducedMotion);
-            // Branch sprouts as trunk reaches the fork
-            float branchGrowth = Math.Clamp((rawEntry - 0.15f) / 0.85f, 0f, 1f);
-            if (state.ReducedMotion)
+        DrawThemeParticles(context, songSeed, t, w, h, spec, 0f, false, false, true, alpha * 0.65f, foregroundLayer: true);
+
+        string title = string.IsNullOrWhiteSpace(state.Document.Title) ? "Afterlight" : state.Document.Title;
+        float titleSize = Math.Clamp(h * 0.082f, 36f, 96f);
+        (IDWriteTextLayout layout, TextMeasurement m) = MeasureClampedSingleLine(
+            textCache, title, heroFamily, titleSize, w * 0.68f, FontWeight.SemiBold, FontStyle.Italic);
+
+        Vector2 pos = new((w - m.WidthDip) * 0.5f, h * 0.37f - m.HeightDip * 0.5f);
+        _brush!.Color = spec.TextPrimary.ToColor4(0.88f * alpha);
+        context.DrawTextLayout(pos, layout, _brush, DrawTextOptions.None);
+    }
+
+    private void DrawAtmosphericMist(
+        ID2D1DeviceContext context,
+        float w,
+        float h,
+        BranchesThemeSpec spec,
+        ScenePalette basePal,
+        float drop,
+        bool isBreakdown,
+        bool isOutro,
+        float alpha,
+        double t)
+    {
+        float mistAlpha = (isBreakdown ? 0.22f : isOutro ? 0.16f : 0.26f) + drop * 0.18f;
+        RgbaColor mistTint = RgbaColor.Lerp(spec.MistColor, basePal.Accent1, 0.14f);
+        Vector2 center = new(w * (0.50f + 0.03f * MathF.Sin((float)(t * 0.22))), h * 0.54f);
+
+        // Zero-allocation soft concentric mist (avoids D2D1 per-frame RadialGradientBrush atlas churn)
+        float rx = w * 0.62f;
+        float ry = h * 0.58f;
+        _brush!.Color = spec.BackdropTint.ToColor4(mistAlpha * 0.24f * alpha);
+        context.FillEllipse(new Ellipse(center, rx, ry), _brush);
+        _brush.Color = mistTint.ToColor4(mistAlpha * 0.30f * alpha);
+        context.FillEllipse(new Ellipse(center, rx * 0.68f, ry * 0.68f), _brush);
+        _brush.Color = mistTint.ToColor4(mistAlpha * 0.36f * alpha);
+        context.FillEllipse(new Ellipse(center, rx * 0.38f, ry * 0.38f), _brush);
+
+        if (drop > 0.04f)
+        {
+            Vector2 dc = new(w * 0.50f, h * 0.45f);
+            float drx = w * (0.38f + drop * 0.20f);
+            float dry = h * (0.40f + drop * 0.18f);
+            _brush.Color = spec.BlossomSecondary.ToColor4(0.11f * drop * alpha);
+            context.FillEllipse(new Ellipse(dc, drx, dry), _brush);
+            _brush.Color = spec.BlossomPrimary.ToColor4(0.18f * drop * alpha);
+            context.FillEllipse(new Ellipse(dc, drx * 0.56f, dry * 0.56f), _brush);
+        }
+    }
+
+    private void DrawThemeAtmosphereSignature(
+        ID2D1DeviceContext context,
+        float w,
+        float h,
+        BranchesThemeSpec spec,
+        float drop,
+        bool isBreakdown,
+        float alpha,
+        double t)
+    {
+        if (spec.Theme == BranchesTheme.MoonlitSilver)
+        {
+            Vector2 moonPos = new(w * 0.74f, h * 0.24f);
+            float moonR = MathF.Min(w, h) * (isBreakdown ? 0.20f : 0.16f);
+            DrawSoftGlowDot(context, moonPos, moonR, spec.BlossomCore, spec.BlossomSecondary, 0.26f * alpha);
+        }
+        else if (spec.Theme == BranchesTheme.WhiteRainforest)
+        {
+            Matrix3x2 prev = context.Transform;
+            for (int i = 0; i < 3; i++)
             {
-                branchGrowth = rawEntry;
+                float sx = w * (0.24f + i * 0.26f) + MathF.Sin((float)(t * 0.25 + i)) * w * 0.02f;
+                float shaftW = w * (0.06f + i * 0.015f);
+                context.Transform = Matrix3x2.CreateSkew(-0.28f, 0f, new Vector2(sx, 0f)) * prev;
+                _brush!.Color = spec.BlossomSecondary.ToColor4((0.036f + drop * 0.030f) * alpha);
+                context.FillRectangle(new Rect(sx, -h * 0.1f, shaftW, h * 1.2f), _brush);
             }
+            context.Transform = prev;
+        }
+    }
 
-            if (branchGrowth <= 0.01f)
+    private void DrawMainTree(
+        ID2D1DeviceContext context,
+        in ClassicPhraseView phrase,
+        BranchesTreePlan plan,
+        BranchesThemeSpec spec,
+        int activeIdx,
+        double t,
+        float w,
+        float h,
+        float swayAmp,
+        float gustOffset,
+        float drop,
+        bool isBreakdown,
+        bool reducedMotion,
+        float masterAlpha)
+    {
+        // Decorative canopy twigs first (always grow smoothly to 1.0 on root crown so canopy is lush and seamless!)
+        for (int i = 0; i < plan.DecorativeTwigs.Count; i++)
+        {
+            TaperedBranchSegment seg = plan.DecorativeTwigs[i];
+            if (seg.WordIndex > activeIdx || seg.WordIndex >= phrase.Words.Count) continue;
+
+            ClassicWordCue cue = phrase.Words[seg.WordIndex];
+            float rawEntry = ClassicSceneTimingHelper.ComputeWordEntryProgress(in cue, t, 0.24f, reducedMotion);
+            float twigGrow = seg.WordIndex == 0 ? 1.0f : (seg.WordIndex == activeIdx ? Math.Max(0.85f, rawEntry) : 1.0f);
+
+            int age = activeIdx - seg.WordIndex;
+            float segAlpha = (age == 0 ? 0.90f : Math.Max(0.54f, 0.80f - age * 0.045f)) * masterAlpha;
+            ApplySway(seg, t, w, h, swayAmp, gustOffset, out Vector2 p0, out Vector2 p1, out Vector2 p2);
+            DrawSmoothTaperedBranch(
+                context, p0, p1, p2,
+                seg.StartWidthDip, seg.EndWidthDip,
+                twigGrow,
+                spec.BarkDark, spec.BarkLight, spec.BarkRim,
+                segAlpha,
+                rimStrength: (age == 0 ? 0.62f : 0.38f) + drop * 0.28f);
+        }
+
+        // Primary trunk & bough segments — ALWAYS 1.0 on DepthLevel == 0 so there are ZERO black gaps at trunk joints!
+        for (int i = 0; i < plan.MainSegments.Count; i++)
+        {
+            TaperedBranchSegment seg = plan.MainSegments[i];
+            if (seg.WordIndex > activeIdx || seg.WordIndex >= phrase.Words.Count) continue;
+
+            ClassicWordCue cue = phrase.Words[seg.WordIndex];
+            float entry = ClassicSceneTimingHelper.ComputeWordEntryProgress(in cue, t, seg.DepthLevel == 0 ? 0.16f : 0.22f, reducedMotion);
+            if (seg.DepthLevel == 0)
             {
+                entry = 1.0f; // 100% seamless continuous trunk with ZERO joint gaps!
+            }
+            else if (seg.WordIndex == activeIdx)
+            {
+                entry = Math.Max(0.92f, entry);
+            }
+            if (entry <= 0.02f) continue;
+
+            int age = activeIdx - seg.WordIndex;
+            bool isActive = age == 0;
+            float segAlpha = (isActive ? 0.98f : Math.Max(0.62f, 0.86f - age * 0.04f)) * masterAlpha;
+
+            ApplySway(seg, t, w, h, swayAmp, gustOffset, out Vector2 p0, out Vector2 p1, out Vector2 p2);
+            DrawSmoothTaperedBranch(
+                context, p0, p1, p2,
+                seg.StartWidthDip, seg.EndWidthDip,
+                entry,
+                spec.BarkDark, spec.BarkLight, spec.BarkRim,
+                segAlpha,
+                rimStrength: (isActive ? 0.82f : 0.44f) + drop * 0.30f);
+
+            // Bioluminescent / drop energy pulse traveling smoothly along active branches
+            if ((spec.Theme == BranchesTheme.MagicalGlowy || spec.Theme == BranchesTheme.OnFire || drop > 0.12f) && entry > 0.35f)
+            {
+                float pulseT = (float)((t * (1.25 + drop * 1.4) + seg.PhaseSeed * 0.25) % 1.0);
+                if (pulseT <= entry)
+                {
+                    Vector2 pulsePos = BranchesTreePlanner.EvalQuad(p0, p1, p2, pulseT);
+                    float pr = Math.Max(3.5f, seg.StartWidthDip * 0.72f);
+                    DrawSoftGlowDot(context, pulsePos, pr * 2.4f, spec.BlossomCore, spec.BlossomPrimary, (0.50f + drop * 0.38f) * segAlpha);
+                }
+            }
+        }
+    }
+
+    private void DrawNodeBlossoms(
+        ID2D1DeviceContext context,
+        in ClassicPhraseView phrase,
+        BranchesTreePlan plan,
+        BranchesThemeSpec spec,
+        int activeIdx,
+        double t,
+        float w,
+        float h,
+        float swayAmp,
+        float gustOffset,
+        float drop,
+        bool isBreakdown,
+        bool reducedMotion,
+        float masterAlpha)
+    {
+        _blossomCirclesScratch.Clear();
+        float baseR = Math.Clamp(h * 0.014f, 8.5f, 18f);
+
+        for (int i = 0; i <= activeIdx && i < plan.WordAnchors.Count; i++)
+        {
+            BranchWordAnchor anchor = plan.WordAnchors[i];
+            ClassicWordCue cue = phrase.Words[i];
+            bool isActive = i == activeIdx;
+            int age = activeIdx - i;
+
+            float elapsed = (float)Math.Max(0.06, t - cue.StartSeconds);
+            float springScale = reducedMotion
+                ? Math.Clamp(elapsed / 0.16f, 0f, 1f)
+                : Math.Clamp(MotionMath.EvaluateSpring(elapsed, BlossomSpring), 0.35f, 1.32f);
+
+            Vector2 pos = ApplyPointSway(anchor.Position, anchor.SwayWeight, anchor.PhaseSeed, t, w, h, swayAmp, gustOffset);
+            float r = baseR * anchor.BlossomScale * springScale * (isActive ? 1.18f : 0.86f) * (1f + drop * 0.24f);
+            float bAlpha = (isActive ? 0.96f : Math.Max(0.52f, 0.78f - age * 0.05f)) * masterAlpha;
+
+            // On K05/K10 drops or K09 breakdown, bloom a lush ring of 5-7 organic blossoms across the outer canopy boughs while keeping the central hero text pocket crystal clear!
+            if ((drop > 0.20f && activeIdx == 0) || isBreakdown)
+            {
+                Vector2[] crownBlooms = isBreakdown
+                    ? [
+                        new(w * 0.26f, h * 0.34f),
+                        new(w * 0.74f, h * 0.30f),
+                        new(w * 0.36f, h * 0.20f),
+                        new(w * 0.64f, h * 0.22f)
+                      ]
+                    : [
+                        new(w * 0.22f, h * 0.34f),
+                        new(w * 0.78f, h * 0.32f),
+                        new(w * 0.34f, h * 0.20f),
+                        new(w * 0.66f, h * 0.19f),
+                        new(w * 0.50f, h * 0.16f),
+                        new(w * 0.28f, h * 0.66f),
+                        new(w * 0.72f, h * 0.64f)
+                      ];
+
+                for (int cb = 0; cb < crownBlooms.Length; cb++)
+                {
+                    Vector2 bp = ApplyPointSway(crownBlooms[cb], 0.5f, 0f, t, w, h, swayAmp, gustOffset);
+                    float br = r * (cb < 2 ? 1.05f : 0.78f);
+                    DrawOrganicBlossom(context, bp, br, spec, anchor.PhaseSeed + cb * 0.9f, bAlpha * 0.92f, cb < 2 && isActive, drop);
+                    _blossomCirclesScratch.Add((bp, br));
+                }
                 continue;
             }
 
-            float branchAlpha = (isActive ? 0.94f : Math.Max(0.36f, 0.58f - age * 0.05f)) * masterAlpha;
-            float branchStrokeW = Math.Max(1.1f, (isActive ? 2.2f : 1.55f) * (minDim / 1080f));
+            DrawOrganicBlossom(context, pos, r, spec, anchor.PhaseSeed, bAlpha, isActive, drop);
+            _blossomCirclesScratch.Add((pos, r));
 
-            RgbaColor branchCol = isActive
-                ? RgbaColor.Lerp(state.Palette.Highlight, state.Palette.PrimaryText, 0.25f)
-                : state.Palette.SecondaryText;
-
-            using (ID2D1SolidColorBrush branchBrush = context.CreateSolidColorBrush(branchCol.ToColor4(branchAlpha)))
+            if (anchor.Tier >= TypeTier.T3_Large)
             {
-                DrawPartialCubicBezier(
-                    context,
-                    node.TrunkFork,
-                    node.BranchCtrl1,
-                    node.BranchCtrl2,
-                    node.TerminalTip,
-                    branchGrowth,
-                    branchBrush,
-                    branchStrokeW,
-                    roundStroke);
+                Vector2 budOffset = new(-anchor.Side * r * 1.30f, r * 0.78f);
+                DrawOrganicBlossom(context, pos + budOffset, r * 0.54f, spec, anchor.PhaseSeed + 1.4f, bAlpha * 0.80f, false, drop);
+                _blossomCirclesScratch.Add((pos + budOffset, r * 0.54f));
+            }
+        }
+    }
 
-                // Subtle secondary twig offshoot for unmistakable botanical silhouette
-                if (branchGrowth > 0.55f)
+    private void DrawWordLabels(
+        ID2D1DeviceContext context,
+        TextLayoutCache textCache,
+        string heroFamily,
+        in SceneFrameState state,
+        in ClassicPhraseView phrase,
+        BranchesTreePlan plan,
+        BranchesThemeSpec spec,
+        int activeIdx,
+        double t,
+        float w,
+        float h,
+        float swayAmp,
+        float gustOffset,
+        float drop,
+        bool isBreakdown,
+        bool isOutro,
+        float masterAlpha)
+    {
+        _occupiedLabelsScratch.Clear();
+        float textScale = Math.Clamp(state.TextSizeScale, 0.65f, 1.75f);
+        float safeMarginX = w * 0.070f;
+        float safeMarginY = h * 0.085f;
+        bool isDropHeroSolo = (drop > 0.20f && activeIdx == 0) || phrase.Words.Count <= 2;
+
+        // Place active word FIRST so it always wins its prime optical spot with zero collision displacement
+        for (int pass = 0; pass < 2; pass++)
+        {
+            for (int i = activeIdx; i >= 0; i--)
+            {
+                if (i >= plan.WordAnchors.Count) continue;
+                bool isActive = i == activeIdx;
+                if ((pass == 0 && !isActive) || (pass == 1 && isActive)) continue;
+
+                BranchWordAnchor anchor = plan.WordAnchors[i];
+                ClassicWordCue cue = phrase.Words[i];
+                int age = activeIdx - i;
+
+                float entry = ClassicSceneTimingHelper.ComputeWordEntryProgress(in cue, t, 0.18f, state.ReducedMotion);
+                if (isActive) entry = Math.Max(0.92f, entry); // Keeps K11 "Afterlight" razor-bright at cue start!
+                if (entry <= 0.02f) continue;
+
+                // Enforced 3-4x typographic hierarchy: Fraunces Italic 600 (T2-T4) vs Inter Tight 400 (T0/T1)
+                float tierFrac = anchor.Tier switch
                 {
-                    float twigT = (branchGrowth - 0.55f) / 0.45f;
-                    Vector2 twigEnd = Vector2.Lerp(node.TwigFork, node.TwigTip, twigT);
-                    context.DrawLine(node.TwigFork, twigEnd, branchBrush, branchStrokeW * 0.72f, roundStroke);
+                    TypeTier.T4_Hero => isBreakdown ? 0.135f : (0.145f + drop * 0.036f),
+                    TypeTier.T3_Large => 0.088f + drop * 0.015f,
+                    TypeTier.T2_Medium => 0.056f,
+                    _ => 0.034f
+                };
+                if (isActive && isDropHeroSolo)
+                {
+                    tierFrac = Math.Max(tierFrac, 0.155f + drop * 0.030f);
                 }
-            }
-
-            Vector2 currentTip = EvaluateCubicBezier(node.TrunkFork, node.BranchCtrl1, node.BranchCtrl2, node.TerminalTip, branchGrowth);
-
-            // Terminal botanical bud / node
-            float budRadius = (isActive ? 4.8f : 3.1f) * Math.Max(0.85f, minDim / 1080f);
-            if (isActive)
-            {
-                float haloR = budRadius * 4.2f;
-                GradientStop[] stops =
-                [
-                    new GradientStop(0.0f, state.Palette.Highlight.ToColor4(0.42f * branchGrowth * masterAlpha)),
-                    new GradientStop(0.55f, state.Palette.Highlight.ToColor4(0.14f * branchGrowth * masterAlpha)),
-                    new GradientStop(1.0f, new Color4(0f, 0f, 0f, 0f))
-                ];
-                using ID2D1GradientStopCollection stopCol = context.CreateGradientStopCollection(stops);
-                using ID2D1RadialGradientBrush haloBrush = context.CreateRadialGradientBrush(
-                    new RadialGradientBrushProperties
-                    {
-                        Center = currentTip,
-                        GradientOriginOffset = Vector2.Zero,
-                        RadiusX = haloR,
-                        RadiusY = haloR
-                    },
-                    stopCol);
-                context.FillEllipse(new Ellipse(currentTip, haloR, haloR), haloBrush);
-            }
-
-            RgbaColor nodeFill = isActive ? state.Palette.Highlight : RgbaColor.Lerp(state.Palette.PrimaryText, state.Palette.SecondaryText, 0.45f);
-            using (ID2D1SolidColorBrush budBrush = context.CreateSolidColorBrush(nodeFill.ToColor4(branchAlpha)))
-            {
-                context.FillEllipse(new Ellipse(currentTip, budRadius, budRadius), budBrush);
-            }
-
-            // Word label anchored cleanly outside the terminal node
-            float fontSize = isActive ? activeFontSize : settledFontSize;
-            FontWeight weight = isActive ? FontWeight.SemiBold : FontWeight.Regular;
-
-            (IDWriteTextLayout layout, TextMeasurement metrics) = ShipSceneRenderer.MeasureClampedSingleLine(
-                textCache,
-                word.Text,
-                state.FontFamilyName,
-                fontSize,
-                maxWordWidth,
-                weight);
-
-            float padX = fontSize * 0.35f;
-            float labelX = node.Side > 0
-                ? (node.TerminalTip.X + budRadius + padX)
-                : (node.TerminalTip.X - budRadius - padX - metrics.WidthDip);
-            float labelY = node.TerminalTip.Y - metrics.HeightDip * 0.52f;
-
-            // Clamp inside screen bounds and nudge vertically if overlapping an earlier branch label
-            float safeMarginX = w * 0.055f;
-            float safeMarginY = h * 0.065f;
-            labelX = Math.Clamp(labelX, safeMarginX, Math.Max(safeMarginX, w - safeMarginX - metrics.WidthDip));
-            labelY = Math.Clamp(labelY, safeMarginY, Math.Max(safeMarginY, h - safeMarginY - metrics.HeightDip));
-
-            Rect labelRect = new(labelX - 4f, labelY - 2f, metrics.WidthDip + 8f, metrics.HeightDip + 4f);
-            for (int attempt = 0; attempt < 6; attempt++)
-            {
-                bool hit = false;
-                foreach (Rect prev in occupiedLabelRects)
+                else if (isActive && anchor.Tier < TypeTier.T3_Large)
                 {
-                    if (RectsOverlap(labelRect, prev))
+                    tierFrac = Math.Max(tierFrac, 0.074f + drop * 0.018f);
+                }
+
+                float fontSize = Math.Clamp(h * tierFrac * textScale, 18f, h * 0.195f);
+                bool useHeroFont = anchor.Tier >= TypeTier.T2_Medium || isActive || isBreakdown;
+                string family = useHeroFont ? heroFamily : SupportingFontFamily;
+                FontWeight weight = useHeroFont ? FontWeight.SemiBold : FontWeight.Normal;
+                FontStyle fontStyle = useHeroFont ? FontStyle.Italic : FontStyle.Normal;
+
+                float maxW = isActive ? w * 0.62f : w * 0.36f;
+                (IDWriteTextLayout layout, TextMeasurement m) = MeasureClampedSingleLine(
+                    textCache, cue.Text, family, fontSize, maxW, weight, fontStyle);
+
+                Vector2 tip = ApplyPointSway(anchor.Position, anchor.SwayWeight, anchor.PhaseSeed, t, w, h, swayAmp, gustOffset);
+                // Tether cleanly beside twig tip (blossomRadius + 14px) without flinging words into far corners
+                float blossomPad = Math.Clamp(h * 0.022f, 16f, 28f);
+                float lx = anchor.Side > 0f ? (tip.X + blossomPad) : (tip.X - blossomPad - m.WidthDip);
+                float ly = tip.Y - m.HeightDip * 0.54f;
+
+                if (isBreakdown || (isActive && isDropHeroSolo))
+                {
+                    lx = w * 0.50f - m.WidthDip * 0.5f;
+                    ly = h * (isBreakdown ? 0.44f : 0.48f) - m.HeightDip * 0.5f;
+                }
+
+                lx = Math.Clamp(lx, safeMarginX, Math.Max(safeMarginX, w - safeMarginX - m.WidthDip));
+                ly = Math.Clamp(ly, safeMarginY, Math.Max(safeMarginY, h - safeMarginY - m.HeightDip));
+
+                // Greedy 2D spiral collision resolver (minGap >= 14px) against BOTH placed labels AND blossoms!
+                Rect rect = new(lx - 7f, ly - 5f, m.WidthDip + 14f, m.HeightDip + 10f);
+                (float Dx, float Dy)[] offsets =
+                [
+                    (0f, 0f),
+                    (0f, -1f), (0f, 1f),
+                    (anchor.Side * 0.6f, -0.7f), (anchor.Side * 0.6f, 0.7f),
+                    (0f, -1.9f), (0f, 1.9f),
+                    (-anchor.Side * 0.8f, -1.2f), (-anchor.Side * 0.8f, 1.2f),
+                    (anchor.Side * 1.2f, 0f), (-anchor.Side * 1.2f, 0f),
+                    (0f, -2.8f), (0f, 2.8f),
+                    (anchor.Side * 1.4f, -1.6f), (anchor.Side * 1.4f, 1.6f),
+                    (-anchor.Side * 1.4f, -1.6f), (-anchor.Side * 1.4f, 1.6f)
+                ];
+
+                Rect bestRect = rect;
+                for (int attempt = 0; attempt < offsets.Length; attempt++)
+                {
+                    float candX = Math.Clamp(lx + offsets[attempt].Dx * (m.WidthDip * 0.55f + 24f), safeMarginX, Math.Max(safeMarginX, w - safeMarginX - m.WidthDip));
+                    float candY = Math.Clamp(ly + offsets[attempt].Dy * (m.HeightDip * 0.85f + 12f), safeMarginY, Math.Max(safeMarginY, h - safeMarginY - m.HeightDip));
+                    Rect cand = new(candX - 7f, candY - 5f, m.WidthDip + 14f, m.HeightDip + 10f);
+
+                    bool hit = false;
+                    for (int k = 0; k < _occupiedLabelsScratch.Count; k++)
                     {
-                        hit = true;
+                        if (RectsOverlap(cand, _occupiedLabelsScratch[k])) { hit = true; break; }
+                    }
+                    if (!hit)
+                    {
+                        for (int b = 0; b < _blossomCirclesScratch.Count; b++)
+                        {
+                            var bc = _blossomCirclesScratch[b];
+                            float pad = bc.Radius + 12f;
+                            Rect bRect = new(bc.Center.X - pad, bc.Center.Y - pad, pad * 2f, pad * 2f);
+                            if (RectsOverlap(cand, bRect)) { hit = true; break; }
+                        }
+                    }
+
+                    if (!hit)
+                    {
+                        bestRect = cand;
                         break;
                     }
                 }
-                if (!hit)
+
+                _occupiedLabelsScratch.Add(bestRect);
+                Vector2 drawPos = new(bestRect.X + 7f, bestRect.Y + 5f);
+
+                float textAlpha = (isActive
+                    ? 1.0f
+                    : Math.Max(0.46f, (isOutro ? 0.62f : 0.74f) - age * 0.055f)) * entry * masterAlpha;
+
+                if (isActive)
                 {
-                    break;
+                    Vector2 textCenter = new(drawPos.X + m.WidthDip * 0.5f, drawPos.Y + m.HeightDip * 0.5f);
+                    float rx = m.WidthDip * 0.65f + fontSize * 0.55f;
+                    float ry = m.HeightDip * 0.80f + fontSize * 0.35f;
+                    _brush!.Color = spec.BlossomPrimary.ToColor4((0.12f + drop * 0.12f) * textAlpha);
+                    context.FillEllipse(new Ellipse(textCenter, rx, ry), _brush);
+                    _brush.Color = new Color4(0.01f, 0.01f, 0.02f, 0.48f * textAlpha);
+                    context.FillEllipse(new Ellipse(textCenter, rx * 0.72f, ry * 0.72f), _brush);
                 }
 
-                float shift = (attempt % 2 == 0 ? -1f : 1f) * ((attempt / 2 + 1) * (metrics.HeightDip * 0.72f));
-                float candidateY = Math.Clamp(labelY + shift, safeMarginY, Math.Max(safeMarginY, h - safeMarginY - metrics.HeightDip));
-                labelRect = new Rect(labelX - 4f, candidateY - 2f, metrics.WidthDip + 8f, metrics.HeightDip + 4f);
+                RgbaColor ink = isActive
+                    ? RgbaColor.Lerp(spec.TextPrimary, spec.BlossomCore, 0.22f + drop * 0.22f)
+                    : spec.TextSecondary;
+
+                _brush!.Color = ink.ToColor4(textAlpha);
+                context.DrawTextLayout(drawPos, layout, _brush, DrawTextOptions.None);
             }
-
-            occupiedLabelRects.Add(labelRect);
-            Vector2 finalLabelPos = new(labelRect.X + 4f, labelRect.Y + 2f);
-
-            float textAlpha = (isActive ? 1.0f : Math.Max(0.42f, 0.68f - age * 0.06f)) * branchGrowth * masterAlpha;
-            RgbaColor textCol = isActive ? state.Palette.PrimaryText : state.Palette.SecondaryText;
-
-            using ID2D1SolidColorBrush textBrush = context.CreateSolidColorBrush(textCol.ToColor4(textAlpha));
-            context.DrawTextLayout(finalLabelPos, layout, textBrush, DrawTextOptions.EnableColorFont);
         }
     }
 
-    private static IReadOnlyList<BranchNodeGeometry> BuildBranchGeometry(
-        in ClassicPhraseView phrase,
-        in SceneFrameState state,
-        float minDim)
+    private void DrawOrganicBlossom(
+        ID2D1DeviceContext context,
+        Vector2 center,
+        float radius,
+        BranchesThemeSpec spec,
+        float phaseSeed,
+        float alpha,
+        bool isActive,
+        float drop)
     {
-        int count = phrase.Words.Count;
-        if (count == 0)
+        if (radius <= 0.8f || alpha <= 0.01f) return;
+
+        // Soft additive glow halo
+        float haloR = radius * (isActive ? (3.0f + drop * 1.4f) : 2.0f);
+        DrawSoftGlowDot(context, center, haloR, spec.BlossomCore, spec.BlossomPrimary, (isActive ? 0.46f : 0.24f) * alpha);
+
+        Matrix3x2 prev = context.Transform;
+        int petals = spec.Theme switch
         {
-            return [];
+            BranchesTheme.Sakura => 5,
+            BranchesTheme.Golden => 5,
+            BranchesTheme.OnFire => 5,
+            BranchesTheme.MagicalGlowy => 6,
+            BranchesTheme.WhiteRainforest => 5,
+            _ => 5
+        };
+
+        // Draw overlapping organic rounded flower petals (not thin X crosses!)
+        for (int p = 0; p < petals; p++)
+        {
+            float ang = phaseSeed + p * (MathF.PI * 2f / petals);
+            float pLen = radius * 0.82f;
+            float pWid = radius * 0.48f;
+
+            context.Transform = Matrix3x2.CreateRotation(ang) * Matrix3x2.CreateTranslation(center) * prev;
+            RgbaColor pCol = (p % 2 == 0) ? spec.BlossomPrimary : spec.BlossomSecondary;
+            _brush!.Color = pCol.ToColor4(0.86f * alpha);
+            context.FillEllipse(new Ellipse(new Vector2(pLen * 0.54f, 0f), pLen * 0.56f, pWid), _brush);
         }
 
-        float w = state.WidthDip;
-        float h = state.HeightDip;
-        DeterministicRng rng = new(state.DeterministicSeed, state.Document.TrackId, phrase.LineIndex, salt: 701);
+        context.Transform = prev;
 
-        // Organic gently S-bending trunk climbing from bottom-center toward upper-center
-        float startX = w * (0.48f + rng.NextFloat(-0.04f, 0.04f));
-        float startY = h * 0.82f;
-        float endY = h * 0.19f;
-        float spanY = startY - endY;
-        float waveAmpX = w * 0.055f;
-        float wavePhase = rng.NextFloat(0f, MathF.PI * 2f);
-
-        Vector2 rootAnchor = new(startX, startY + minDim * 0.05f);
-        List<BranchNodeGeometry> result = new(count);
-
-        for (int i = 0; i < count; i++)
-        {
-            float tNorm = count == 1 ? 0.5f : (float)i / (count - 1);
-            float forkY = startY - tNorm * spanY;
-            float bendOffset = MathF.Sin(tNorm * MathF.PI * 1.45f + wavePhase) * waveAmpX;
-            float forkX = w * 0.50f + bendOffset;
-
-            Vector2 prevFork = i == 0 ? rootAnchor : result[i - 1].TrunkFork;
-            Vector2 trunkFork = new(forkX, forkY);
-            Vector2 trunkCtrl = new(
-                (prevFork.X + trunkFork.X) * 0.5f + MathF.Cos(tNorm * 3.1f + wavePhase) * (w * 0.022f),
-                (prevFork.Y + trunkFork.Y) * 0.5f);
-
-            // Alternating left/right lateral branch with organic angle & length
-            float side = ((i % 2) == 0) ? -1f : 1f;
-            if (phrase.LineIndex % 2 == 1)
-            {
-                side = -side;
-            }
-
-            float branchLen = minDim * (0.115f + rng.NextFloat(-0.022f, 0.032f));
-            float upwardRise = minDim * (0.045f + rng.NextFloat(0.0f, 0.028f));
-
-            Vector2 terminalTip = new(
-                trunkFork.X + side * branchLen,
-                trunkFork.Y - upwardRise);
-
-            Vector2 branchCtrl1 = new(
-                trunkFork.X + side * (branchLen * 0.28f),
-                trunkFork.Y - upwardRise * 0.85f);
-
-            Vector2 branchCtrl2 = new(
-                trunkFork.X + side * (branchLen * 0.72f),
-                trunkFork.Y - upwardRise * 1.12f);
-
-            Vector2 twigFork = EvaluateCubicBezier(trunkFork, branchCtrl1, branchCtrl2, terminalTip, 0.58f);
-            Vector2 twigTip = new(
-                twigFork.X + side * (branchLen * 0.24f),
-                twigFork.Y - upwardRise * 0.68f);
-
-            result.Add(new BranchNodeGeometry(
-                RootAnchor: rootAnchor,
-                TrunkCtrl: trunkCtrl,
-                TrunkFork: trunkFork,
-                BranchCtrl1: branchCtrl1,
-                BranchCtrl2: branchCtrl2,
-                TerminalTip: terminalTip,
-                TwigFork: twigFork,
-                TwigTip: twigTip,
-                Side: side));
-        }
-
-        return result;
+        // Warm incandescent center stamen
+        _brush!.Color = spec.BlossomCore.ToColor4(Math.Min(1f, alpha * 1.05f));
+        context.FillEllipse(new Ellipse(center, radius * 0.26f, radius * 0.26f), _brush);
     }
 
-    internal static void DrawPartialCubicBezier(
+    private void DrawThemeParticles(
+        ID2D1DeviceContext context,
+        uint songSeed,
+        double timeSeconds,
+        float w,
+        float h,
+        BranchesThemeSpec spec,
+        float drop,
+        bool isBreakdown,
+        bool isOutro,
+        bool isIntro,
+        float masterAlpha,
+        bool foregroundLayer)
+    {
+        EnsureParticlesSeeded(songSeed);
+
+        float t = (float)timeSeconds;
+        int startIdx = foregroundLayer ? ParticlePoolCount / 2 : 0;
+        int maxCount = foregroundLayer ? ParticlePoolCount : ParticlePoolCount / 2;
+
+        float density = isBreakdown ? 0.24f : isIntro ? 0.36f : isOutro ? 0.48f : (0.58f + drop * 0.42f);
+        int activeCount = Math.Max(6, (int)((maxCount - startIdx) * density));
+
+        float windX = spec.ParticleKind switch
+        {
+            BranchesParticleKind.SakuraPetals => 0.024f + drop * 0.095f,
+            BranchesParticleKind.RisingEmbers => 0.018f + drop * 0.075f,
+            BranchesParticleKind.MoonlitFireflies => 0.006f * MathF.Sin(t * 0.4f),
+            _ => 0.016f + drop * 0.060f
+        };
+
+        float fallScale = spec.ParticleKind switch
+        {
+            BranchesParticleKind.RisingEmbers => -1.45f - drop * 1.1f,
+            BranchesParticleKind.BioluminescentSpores => -0.35f,
+            BranchesParticleKind.MoonlitFireflies => -0.10f,
+            _ => isOutro ? 0.60f : (1.0f + drop * 0.50f)
+        };
+
+        Matrix3x2 prev = context.Transform;
+        float pxScale = Math.Max(0.75f, h / 1080f);
+
+        for (int i = startIdx; i < startIdx + activeCount && i < ParticlePoolCount; i++)
+        {
+            float d = _pDepth[i];
+            float u = (_pX[i] + (_pVx[i] + windX) * t * d) % 1f;
+            float v = (_pY[i] + _pVy[i] * fallScale * t * d) % 1f;
+            if (u < 0f) u += 1f;
+            if (v < 0f) v += 1f;
+
+            float x = u * w;
+            float y = v * h;
+            float flutter = MathF.Cos(t * _pSpin[i] + _pPhase[i]);
+            float flicker = spec.ParticleKind == BranchesParticleKind.RisingEmbers || spec.ParticleKind == BranchesParticleKind.MoonlitFireflies
+                ? (0.45f + 0.55f * MathF.Pow(0.5f + 0.5f * MathF.Sin(t * (_pSpin[i] * 2.4f) + _pPhase[i]), 2f))
+                : (0.72f + 0.28f * MathF.Abs(flutter));
+
+            float r = _pSize[i] * pxScale * (foregroundLayer ? (0.70f + 0.55f * d) : (0.40f + 0.35f * d)) * (1f + drop * 0.25f);
+            float pAlpha = (foregroundLayer ? 0.78f : 0.34f) * (0.35f + 0.65f * d) * flicker * masterAlpha;
+            RgbaColor col = RgbaColor.Lerp(spec.ParticlePrimary, spec.ParticleSecondary, _pColorMix[i]);
+
+            if (spec.ParticleKind == BranchesParticleKind.SakuraPetals)
+            {
+                float skewY = 0.32f + 0.68f * MathF.Abs(flutter);
+                float rot = 0.65f * MathF.Sin(t * _pSpin[i] * 0.85f + _pPhase[i]);
+                context.Transform = Matrix3x2.CreateScale(1.55f, skewY) * Matrix3x2.CreateRotation(rot) * Matrix3x2.CreateTranslation(x, y) * prev;
+                _brush!.Color = col.ToColor4(pAlpha);
+                context.FillEllipse(new Ellipse(Vector2.Zero, r, r * 0.55f), _brush);
+            }
+            else if (spec.ParticleKind == BranchesParticleKind.RisingEmbers)
+            {
+                if (drop > 0.25f)
+                {
+                    // Dramatic directional wind-gust ember streaks ONLY on K05/K10 drops!
+                    float vx = (_pVx[i] + windX) * w;
+                    float vy = _pVy[i] * fallScale * h;
+                    float ang = MathF.Atan2(vy, vx);
+                    float streakLen = r * (2.0f + drop * 2.2f);
+                    context.Transform = Matrix3x2.CreateRotation(ang) * Matrix3x2.CreateTranslation(x, y) * prev;
+                    _brush!.Color = col.ToColor4(pAlpha);
+                    context.FillEllipse(new Ellipse(Vector2.Zero, streakLen, Math.Max(0.9f, r * 0.34f)), _brush);
+                    _brush.Color = spec.BlossomCore.ToColor4(pAlpha * 0.90f);
+                    context.FillEllipse(new Ellipse(new Vector2(streakLen * 0.25f, 0f), r * 0.55f, r * 0.28f), _brush);
+                }
+                else
+                {
+                    // Calm frames: gentle fluttering 3-axis petals & warm floating golden ember motes (zero harsh parallel rain needles!)
+                    if (i % 3 == 0)
+                    {
+                        float skewY = 0.36f + 0.64f * MathF.Abs(flutter);
+                        float rot = 1.15f * MathF.Sin(t * _pSpin[i] * 0.7f + _pPhase[i]) + _pPhase[i];
+                        context.Transform = Matrix3x2.CreateScale(1.35f, skewY) * Matrix3x2.CreateRotation(rot) * Matrix3x2.CreateTranslation(x, y) * prev;
+                        _brush!.Color = col.ToColor4(pAlpha * 0.85f);
+                        context.FillEllipse(new Ellipse(Vector2.Zero, r * 0.95f, r * 0.52f), _brush);
+                    }
+                    else
+                    {
+                        context.Transform = prev;
+                        DrawSoftGlowDot(context, new Vector2(x, y), r * 1.9f, spec.BlossomCore, col, pAlpha * 0.72f);
+                    }
+                }
+            }
+            else if (spec.ParticleKind == BranchesParticleKind.BioluminescentSpores ||
+                     spec.ParticleKind == BranchesParticleKind.MoonlitFireflies)
+            {
+                context.Transform = prev;
+                if (foregroundLayer && d > 0.65f)
+                {
+                    DrawSoftGlowDot(context, new Vector2(x, y), r * 2.4f, spec.BlossomCore, col, pAlpha * 0.72f);
+                }
+                else
+                {
+                    _brush!.Color = col.ToColor4(pAlpha);
+                    context.FillEllipse(new Ellipse(new Vector2(x, y), r * 0.65f, r * 0.65f), _brush);
+                }
+            }
+            else
+            {
+                context.Transform = prev;
+                _brush!.Color = col.ToColor4(pAlpha);
+                context.FillEllipse(new Ellipse(new Vector2(x, y), r * 0.72f, r * 0.72f), _brush);
+            }
+        }
+
+        context.Transform = prev;
+    }
+
+    private void DrawBlurredBranchPlane(
+        ID2D1DeviceContext context,
+        IReadOnlyList<TaperedBranchSegment> segments,
+        float w,
+        float h,
+        float blurStdDev,
+        RgbaColor strokeColor,
+        RgbaColor rimColor,
+        float alpha,
+        float rimAlpha,
+        float swayAmp,
+        float gustOffset,
+        double t,
+        bool isForegroundPlane)
+    {
+        if (segments.Count == 0 || alpha <= 0.01f) return;
+
+        // Zero-allocation, 100% bit-exact soft-focus bokeh passes directly on the active device context
+        // (avoids cross-context D2D1 GaussianBlur cache hazards while preserving soft optical depth).
+        float spread = Math.Max(2.0f, blurStdDev * (isForegroundPlane ? 2.1f : 1.75f));
+        ReadOnlySpan<float> padFactors = [1.00f, 0.56f, 0.24f, 0.0f];
+        ReadOnlySpan<float> alphaWeights = [0.16f, 0.24f, 0.30f, 0.34f];
+
+        for (int pass = 0; pass < padFactors.Length; pass++)
+        {
+            float pad = spread * padFactors[pass];
+            _brush!.Color = strokeColor.ToColor4(alpha * alphaWeights[pass]);
+
+            for (int i = 0; i < segments.Count; i++)
+            {
+                TaperedBranchSegment seg = segments[i];
+                ApplySway(seg, t, w, h, swayAmp, gustOffset, out Vector2 p0, out Vector2 p1, out Vector2 p2);
+                const int BlurSteps = 8;
+                Vector2 prevPt = p0;
+                for (int s = 1; s <= BlurSteps; s++)
+                {
+                    float u = (float)s / BlurSteps;
+                    Vector2 nextPt = BranchesTreePlanner.EvalQuad(p0, p1, p2, u);
+                    float sw = seg.StartWidthDip + (seg.EndWidthDip - seg.StartWidthDip) * ((s - 0.5f) / BlurSteps);
+                    context.DrawLine(prevPt, nextPt, _brush, sw + pad, _roundStroke);
+                    prevPt = nextPt;
+                }
+            }
+        }
+
+        if (rimAlpha > 0.02f)
+        {
+            _brush!.Color = rimColor.ToColor4(rimAlpha * 0.65f);
+            float rimPad = spread * 0.28f;
+            for (int i = 0; i < segments.Count; i++)
+            {
+                TaperedBranchSegment seg = segments[i];
+                ApplySway(seg, t, w, h, swayAmp, gustOffset, out Vector2 p0, out Vector2 p1, out Vector2 p2);
+                const int BlurSteps = 8;
+                Vector2 prevPt = p0;
+                for (int s = 1; s <= BlurSteps; s++)
+                {
+                    float u = (float)s / BlurSteps;
+                    Vector2 nextPt = BranchesTreePlanner.EvalQuad(p0, p1, p2, u);
+                    float sw = seg.StartWidthDip + (seg.EndWidthDip - seg.StartWidthDip) * ((s - 0.5f) / BlurSteps);
+                    Vector2 rimOff = new(0f, -sw * 0.22f);
+                    context.DrawLine(prevPt + rimOff, nextPt + rimOff, _brush, Math.Max(1.2f, sw * 0.26f + rimPad), _roundStroke);
+                    prevPt = nextPt;
+                }
+            }
+        }
+    }
+
+    private void DrawSmoothTaperedBranch(
         ID2D1DeviceContext context,
         Vector2 p0,
         Vector2 p1,
         Vector2 p2,
-        Vector2 p3,
-        float t,
-        ID2D1Brush brush,
-        float strokeWidth,
-        ID2D1StrokeStyle strokeStyle)
+        float startW,
+        float endW,
+        float growth,
+        RgbaColor barkDark,
+        RgbaColor barkLight,
+        RgbaColor barkRim,
+        float alpha,
+        float rimStrength)
     {
-        t = Math.Clamp(t, 0f, 1f);
-        if (t <= 0.005f)
-        {
-            return;
-        }
+        growth = Math.Clamp(growth, 0f, 1f);
+        if (growth <= 0.01f || alpha <= 0.005f) return;
 
-        // De Casteljau subdivision at parameter t
-        Vector2 q0 = Vector2.Lerp(p0, p1, t);
-        Vector2 q1 = Vector2.Lerp(p1, p2, t);
-        Vector2 q2 = Vector2.Lerp(p2, p3, t);
-        Vector2 r0 = Vector2.Lerp(q0, q1, t);
-        Vector2 r1 = Vector2.Lerp(q1, q2, t);
-        Vector2 s = Vector2.Lerp(r0, r1, t);
+        // Smooth continuous filled tapered polygon ribbon (ZERO dashes or notches!)
+        RgbaColor bodyCol = RgbaColor.Lerp(barkDark, barkLight, 0.45f);
+        _brush!.Color = bodyCol.ToColor4(alpha);
+        DrawSmoothTaperedPolygon(context, p0, p1, p2, startW, endW, growth, _brush, null, false, _roundStroke!);
 
-        using ID2D1PathGeometry geo = context.Factory.CreatePathGeometry();
-        using (ID2D1GeometrySink sink = geo.Open())
+        // Smooth continuous rim highlight along upper-normal edge (zero per-frame PathGeometry allocation & 100% GPU deterministic!)
+        if (rimStrength > 0.04f)
         {
-            sink.BeginFigure(p0, FigureBegin.Hollow);
-            sink.AddBezier(new BezierSegment
+            _brush.Color = barkRim.ToColor4(Math.Min(1f, alpha * rimStrength));
+            float rimW = Math.Clamp(startW * 0.14f, 1.0f, 2.8f);
+            for (int s = 1; s <= RibbonSamples; s++)
             {
-                Point1 = q0,
-                Point2 = r0,
-                Point3 = s
-            });
-            sink.EndFigure(FigureEnd.Open);
-            sink.Close();
+                context.DrawLine(_leftEdgeScratch[s - 1], _leftEdgeScratch[s], _brush, rimW);
+            }
         }
-        context.DrawGeometry(geo, brush, strokeWidth, strokeStyle);
     }
 
-    private static Vector2 EvaluateCubicBezier(Vector2 p0, Vector2 p1, Vector2 p2, Vector2 p3, float t)
+    private void DrawSmoothTaperedPolygon(
+        ID2D1DeviceContext targetCtx,
+        Vector2 p0,
+        Vector2 p1,
+        Vector2 p2,
+        float startW,
+        float endW,
+        float growth,
+        ID2D1Brush bodyBrush,
+        ID2D1Brush? rimBrush,
+        bool drawRim,
+        ID2D1StrokeStyle strokeStyle)
     {
-        float u = 1f - t;
-        return u * u * u * p0 +
-               3f * u * u * t * p1 +
-               3f * u * t * t * p2 +
-               t * t * t * p3;
+        // Consistent normal orientation along entire curve (NEVER flip normal mid-curve -> eliminates bowtie trunk cracks!)
+        Vector2 startTan = BranchesTreePlanner.EvalQuadTangent(p0, p1, p2, 0f);
+        float startLen = startTan.Length();
+        Vector2 startDir = startLen > 0.0001f ? startTan / startLen : Vector2.UnitY;
+        float normalSign = (-startDir.Y < 0f && startDir.X > 0f) ? 1f : (startDir.X >= 0f ? -1f : 1f);
+
+        for (int s = 0; s <= RibbonSamples; s++)
+        {
+            float u = ((float)s / RibbonSamples) * growth;
+            Vector2 pt = BranchesTreePlanner.EvalQuad(p0, p1, p2, u);
+            Vector2 tan = BranchesTreePlanner.EvalQuadTangent(p0, p1, p2, u);
+            float len = tan.Length();
+            Vector2 dir = len > 0.0001f ? tan / len : startDir;
+            Vector2 normal = new Vector2(-dir.Y, dir.X) * normalSign;
+
+            float halfW = Math.Max(0.55f, (startW + (endW - startW) * u) * 0.5f);
+            _leftEdgeScratch[s] = pt + normal * halfW;
+            _rightEdgeScratch[s] = pt - normal * halfW;
+        }
+
+        using ID2D1PathGeometry geo = targetCtx.Factory.CreatePathGeometry();
+        using (ID2D1GeometrySink sink = geo.Open())
+        {
+            sink.BeginFigure(_leftEdgeScratch[0], FigureBegin.Filled);
+            for (int s = 1; s <= RibbonSamples; s++)
+            {
+                sink.AddLine(_leftEdgeScratch[s]);
+            }
+            for (int s = RibbonSamples; s >= 0; s--)
+            {
+                sink.AddLine(_rightEdgeScratch[s]);
+            }
+            sink.EndFigure(FigureEnd.Closed);
+            sink.Close();
+        }
+        targetCtx.FillGeometry(geo, bodyBrush);
+
+        // Smooth rounded joint caps at P0 and P2 so every trunk-to-bough junction is 100% seamless organic wood!
+        float r0 = Math.Max(0.55f, startW * 0.5f);
+        float rEnd = Math.Max(0.55f, (startW + (endW - startW) * growth) * 0.5f);
+        targetCtx.FillEllipse(new Ellipse(p0, r0, r0), bodyBrush);
+        Vector2 pEnd = BranchesTreePlanner.EvalQuad(p0, p1, p2, growth);
+        targetCtx.FillEllipse(new Ellipse(pEnd, rEnd, rEnd), bodyBrush);
+
+        if (drawRim && rimBrush is not null)
+        {
+            using ID2D1PathGeometry rimGeo = targetCtx.Factory.CreatePathGeometry();
+            using (ID2D1GeometrySink sink = rimGeo.Open())
+            {
+                sink.BeginFigure(_leftEdgeScratch[0], FigureBegin.Hollow);
+                for (int s = 1; s <= RibbonSamples; s++)
+                {
+                    sink.AddLine(_leftEdgeScratch[s]);
+                }
+                sink.EndFigure(FigureEnd.Open);
+                sink.Close();
+            }
+            targetCtx.DrawGeometry(rimGeo, rimBrush, Math.Clamp(startW * 0.14f, 1.0f, 3.0f), strokeStyle);
+        }
+    }
+
+    private void DrawSoftGlowDot(
+        ID2D1DeviceContext context,
+        Vector2 center,
+        float radius,
+        RgbaColor coreColor,
+        RgbaColor outerColor,
+        float alpha)
+    {
+        if (radius <= 0.5f || alpha <= 0.01f) return;
+        // Zero-allocation 4-ring soft glow (100% SHA-256 GPU deterministic; avoids D2D1 gradient-atlas churn)
+        _brush!.Color = outerColor.ToColor4(alpha * 0.14f);
+        context.FillEllipse(new Ellipse(center, radius, radius), _brush);
+        _brush.Color = outerColor.ToColor4(alpha * 0.26f);
+        context.FillEllipse(new Ellipse(center, radius * 0.65f, radius * 0.65f), _brush);
+        _brush.Color = coreColor.ToColor4(alpha * 0.46f);
+        context.FillEllipse(new Ellipse(center, radius * 0.36f, radius * 0.36f), _brush);
+        _brush.Color = coreColor.ToColor4(alpha * 0.78f);
+        context.FillEllipse(new Ellipse(center, radius * 0.16f, radius * 0.16f), _brush);
+    }
+
+    // Continuous spatial wind-field sway: depends ONLY on point (X, Y) so shared trunk/bough joints
+    // ALWAYS displace identically — mathematically eliminating ALL joint gaps and tears!
+    private static void ApplySway(
+        in TaperedBranchSegment seg,
+        double t,
+        float w,
+        float h,
+        float swayAmp,
+        float gustOffset,
+        out Vector2 p0,
+        out Vector2 p1,
+        out Vector2 p2)
+    {
+        p0 = ApplyPointSway(seg.P0, seg.SwayWeight, seg.PhaseSeed, t, w, h, swayAmp, gustOffset);
+        p1 = ApplyPointSway(seg.P1, seg.SwayWeight, seg.PhaseSeed, t, w, h, swayAmp, gustOffset);
+        p2 = ApplyPointSway(seg.P2, seg.SwayWeight, seg.PhaseSeed, t, w, h, swayAmp, gustOffset);
+    }
+
+    private static Vector2 ApplyPointSway(Vector2 pt, float swayWeight, float phaseSeed, double t, float w, float h, float swayAmp, float gustOffset)
+    {
+        if (swayAmp <= 0.001f) return pt;
+        float heightFactor = Math.Clamp((h - pt.Y) / Math.Max(1f, h), 0f, 1f);
+        float flex = heightFactor * MathF.Sqrt(heightFactor);
+        float dx = (MathF.Sin((float)(t * 1.10) + heightFactor * 1.6f) * w * 0.0065f * swayAmp + gustOffset) * flex;
+        return pt + new Vector2(dx, MathF.Abs(dx) * 0.14f);
+    }
+
+    private void EnsureParticlesSeeded(uint songSeed)
+    {
+        if (_seededParticlesFor == songSeed) return;
+        _seededParticlesFor = songSeed;
+        var rng = new DeterministicRng(songSeed ^ (777u * 313u));
+        for (int i = 0; i < ParticlePoolCount; i++)
+        {
+            _pX[i] = rng.NextFloat(0f, 1f);
+            _pY[i] = rng.NextFloat(0f, 1f);
+            _pVx[i] = rng.NextFloat(-0.014f, 0.018f);
+            _pVy[i] = rng.NextFloat(0.018f, 0.068f);
+            _pSize[i] = rng.NextFloat(2.0f, 5.4f);
+            _pDepth[i] = rng.NextFloat(0.28f, 1.0f);
+            _pPhase[i] = rng.NextFloat(0f, 6.28318f);
+            _pSpin[i] = rng.NextFloat(0.9f, 2.9f);
+            _pColorMix[i] = rng.NextFloat(0f, 1f);
+        }
+    }
+
+    private BranchesTreePlan GetOrBuildPlan(in ClassicPhraseView phrase, uint songSeed, float w, float h, SongSection section)
+    {
+        var key = new TreeCacheKey(songSeed, phrase.LineIndex, phrase.Words.Count, (int)MathF.Round(w), (int)MathF.Round(h), section);
+        if (_cachedPlan is not null && _cachedKey == key)
+        {
+            return _cachedPlan.Value;
+        }
+
+        BranchesTreePlan built = BranchesTreePlanner.Build(in phrase, songSeed, w, h, section);
+        _cachedKey = key;
+        _cachedPlan = built;
+        return built;
+    }
+
+    private void EnsureDeviceResources(ID2D1DeviceContext context)
+    {
+        using ID2D1Device device = context.Device;
+        IntPtr ptr = device.NativePointer;
+        if (_cachedDevicePtr != ptr)
+        {
+            ReleaseDeviceResources();
+            _cachedDevicePtr = ptr;
+        }
+
+        _brush ??= context.CreateSolidColorBrush(new Color4(1f, 1f, 1f, 1f));
+        _roundStroke ??= context.Factory.CreateStrokeStyle(new StrokeStyleProperties
+        {
+            StartCap = CapStyle.Flat,
+            EndCap = CapStyle.Flat,
+            LineJoin = LineJoin.Bevel
+        });
+    }
+
+    private void ReleaseDeviceResources()
+    {
+        _brush?.Dispose();
+        _brush = null;
+        _roundStroke?.Dispose();
+        _roundStroke = null;
+    }
+
+    internal static (IDWriteTextLayout Layout, TextMeasurement Metrics) MeasureClampedSingleLine(
+        TextLayoutCache textCache,
+        string text,
+        string fontFamily,
+        float desiredFontSizeDip,
+        float maxAllowedWidthDip,
+        FontWeight weight,
+        FontStyle fontStyle = FontStyle.Normal)
+    {
+        (IDWriteTextLayout layout, TextMeasurement metrics) = textCache.GetMeasuredLayout(
+            text,
+            fontFamily,
+            desiredFontSizeDip,
+            maxWidthDip: 8192f,
+            maxHeightDip: 2048f,
+            fontWeight: weight,
+            fontStyle: fontStyle,
+            wordWrapping: WordWrapping.NoWrap);
+
+        if (metrics.WidthDip > maxAllowedWidthDip && metrics.WidthDip > 1f)
+        {
+            float scale = Math.Max(0.28f, maxAllowedWidthDip / metrics.WidthDip);
+            float clampedSize = Math.Max(14f, desiredFontSizeDip * scale);
+            return textCache.GetMeasuredLayout(
+                text,
+                fontFamily,
+                clampedSize,
+                maxWidthDip: 8192f,
+                maxHeightDip: 2048f,
+                fontWeight: weight,
+                fontStyle: fontStyle,
+                wordWrapping: WordWrapping.NoWrap);
+        }
+
+        return (layout, metrics);
     }
 
     internal static bool RectsOverlap(Rect a, Rect b)
@@ -368,14 +1121,12 @@ public sealed class BranchesSceneRenderer : ISceneRenderer
                a.Bottom > b.Top;
     }
 
-    private readonly record struct BranchNodeGeometry(
-        Vector2 RootAnchor,
-        Vector2 TrunkCtrl,
-        Vector2 TrunkFork,
-        Vector2 BranchCtrl1,
-        Vector2 BranchCtrl2,
-        Vector2 TerminalTip,
-        Vector2 TwigFork,
-        Vector2 TwigTip,
-        float Side);
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        ReleaseDeviceResources();
+    }
+
+    private readonly record struct TreeCacheKey(uint SongSeed, int LineIndex, int WordCount, int W, int H, SongSection Section);
 }

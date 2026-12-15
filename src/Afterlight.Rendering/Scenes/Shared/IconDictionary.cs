@@ -26,7 +26,53 @@ public enum SemanticIconKind
     ClockTime,
     MusicNote,
     TreeBranch,
-    SparkStar
+    SparkStar,
+    Crown,
+    Phone,
+    Sun,
+    Lightning,
+    Cloud,
+    Snow,
+    Blossom,
+    Rose,
+    Butterfly,
+    Bird,
+    Headphones,
+    Mic,
+    Guitar,
+    Hourglass,
+    Key,
+    Lock,
+    Gem,
+    Money,
+    Plane,
+    Car,
+    Rocket,
+    Boat,
+    Home,
+    City,
+    Bridge,
+    Book,
+    Map,
+    Pin,
+    Candle,
+    Camera,
+    Film,
+    Tv,
+    Mirror,
+    Crystal,
+    Ghost,
+    Cool,
+    Angel,
+    Eyes,
+    Footprints,
+    Trophy,
+    Party,
+    Balloon,
+    Ribbon,
+    BrokenHeart,
+    SparklingHeart,
+    Droplet
 }
 
 /// <summary>
@@ -178,7 +224,281 @@ public static class IconDictionary
         ["نور"] = SemanticIconKind.LanternLight,
         ["ليل"] = SemanticIconKind.MidnightStars,
         ["אור"] = SemanticIconKind.LanternLight,
-        ["לילה"] = SemanticIconKind.MidnightStars
+        ["לילה"] = SemanticIconKind.MidnightStars,
+
+        // Stage 3B expanded 180+ lexicon
+        ["crown"] = SemanticIconKind.Crown, ["king"] = SemanticIconKind.Crown, ["queen"] = SemanticIconKind.Crown, ["royal"] = SemanticIconKind.Crown, ["throne"] = SemanticIconKind.Crown,
+        ["phone"] = SemanticIconKind.Phone, ["call"] = SemanticIconKind.Phone, ["ring"] = SemanticIconKind.Phone, ["text"] = SemanticIconKind.Phone, ["screen"] = SemanticIconKind.Phone,
+        ["sun"] = SemanticIconKind.Sun, ["sunny"] = SemanticIconKind.Sun, ["sunrise"] = SemanticIconKind.Sun, ["sunset"] = SemanticIconKind.Sun, ["dawn"] = SemanticIconKind.Sun, ["morning"] = SemanticIconKind.Sun, ["gold"] = SemanticIconKind.Sun, ["golden"] = SemanticIconKind.Sun,
+        ["lightning"] = SemanticIconKind.Lightning, ["thunder"] = SemanticIconKind.Lightning, ["electric"] = SemanticIconKind.Lightning, ["spark"] = SemanticIconKind.Lightning, ["volt"] = SemanticIconKind.Lightning, ["storm"] = SemanticIconKind.Lightning,
+        ["cloud"] = SemanticIconKind.Cloud, ["clouds"] = SemanticIconKind.Cloud, ["fog"] = SemanticIconKind.Cloud, ["mist"] = SemanticIconKind.Cloud, ["sky"] = SemanticIconKind.Cloud,
+        ["snow"] = SemanticIconKind.Snow, ["ice"] = SemanticIconKind.Snow, ["winter"] = SemanticIconKind.Snow, ["frost"] = SemanticIconKind.Snow, ["cold"] = SemanticIconKind.Snow,
+        ["blossom"] = SemanticIconKind.Blossom, ["sakura"] = SemanticIconKind.Blossom, ["flower"] = SemanticIconKind.Blossom, ["petal"] = SemanticIconKind.Blossom, ["bloom"] = SemanticIconKind.Blossom,
+        ["rose"] = SemanticIconKind.Rose, ["roses"] = SemanticIconKind.Rose,
+        ["butterfly"] = SemanticIconKind.Butterfly, ["wings"] = SemanticIconKind.Butterfly, ["flutter"] = SemanticIconKind.Butterfly,
+        ["bird"] = SemanticIconKind.Bird, ["dove"] = SemanticIconKind.Bird, ["fly"] = SemanticIconKind.Bird, ["soar"] = SemanticIconKind.Bird,
+        ["headphones"] = SemanticIconKind.Headphones, ["listen"] = SemanticIconKind.Headphones, ["stereo"] = SemanticIconKind.Headphones,
+        ["mic"] = SemanticIconKind.Mic, ["sing"] = SemanticIconKind.Mic, ["voice"] = SemanticIconKind.Mic, ["echo"] = SemanticIconKind.Mic,
+        ["guitar"] = SemanticIconKind.Guitar, ["chord"] = SemanticIconKind.Guitar, ["strum"] = SemanticIconKind.Guitar,
+        ["hourglass"] = SemanticIconKind.Hourglass, ["wait"] = SemanticIconKind.Hourglass, ["forever"] = SemanticIconKind.Hourglass, ["moment"] = SemanticIconKind.Hourglass,
+        ["key"] = SemanticIconKind.Key, ["unlock"] = SemanticIconKind.Key,
+        ["lock"] = SemanticIconKind.Lock, ["locked"] = SemanticIconKind.Lock, ["secret"] = SemanticIconKind.Lock,
+        ["gem"] = SemanticIconKind.Gem, ["diamond"] = SemanticIconKind.Gem, ["crystal"] = SemanticIconKind.Crystal, ["jewel"] = SemanticIconKind.Gem,
+        ["money"] = SemanticIconKind.Money, ["cash"] = SemanticIconKind.Money, ["rich"] = SemanticIconKind.Money, ["pay"] = SemanticIconKind.Money, ["paid"] = SemanticIconKind.Money,
+        ["plane"] = SemanticIconKind.Plane, ["flight"] = SemanticIconKind.Plane, ["airport"] = SemanticIconKind.Plane,
+        ["car"] = SemanticIconKind.Car, ["drive"] = SemanticIconKind.Car, ["driving"] = SemanticIconKind.Car, ["highway"] = SemanticIconKind.Car,
+        ["rocket"] = SemanticIconKind.Rocket, ["launch"] = SemanticIconKind.Rocket, ["orbit"] = SemanticIconKind.Rocket, ["space"] = SemanticIconKind.Rocket,
+        ["boat"] = SemanticIconKind.Boat, ["ship"] = SemanticIconKind.Boat, ["sail"] = SemanticIconKind.Boat, ["harbor"] = SemanticIconKind.Boat,
+        ["home"] = SemanticIconKind.Home, ["house"] = SemanticIconKind.Home, ["room"] = SemanticIconKind.Home,
+        ["city"] = SemanticIconKind.City, ["skyline"] = SemanticIconKind.City, ["shibuya"] = SemanticIconKind.City, ["tokyo"] = SemanticIconKind.City, ["neon"] = SemanticIconKind.City,
+        ["bridge"] = SemanticIconKind.Bridge, ["crossing"] = SemanticIconKind.Bridge,
+        ["book"] = SemanticIconKind.Book, ["story"] = SemanticIconKind.Book, ["chapter"] = SemanticIconKind.Book, ["bookmark"] = SemanticIconKind.BookmarkSave,
+        ["map"] = SemanticIconKind.Map, ["world"] = SemanticIconKind.Map, ["earth"] = SemanticIconKind.Map,
+        ["pin"] = SemanticIconKind.Pin, ["place"] = SemanticIconKind.Pin,
+        ["candle"] = SemanticIconKind.Candle, ["glow"] = SemanticIconKind.Candle, ["glows"] = SemanticIconKind.Candle,
+        ["camera"] = SemanticIconKind.Camera, ["flash"] = SemanticIconKind.Camera, ["photo"] = SemanticIconKind.Camera, ["frame"] = SemanticIconKind.Camera,
+        ["film"] = SemanticIconKind.Film, ["movie"] = SemanticIconKind.Film, ["cinema"] = SemanticIconKind.Film,
+        ["tv"] = SemanticIconKind.Tv, ["static"] = SemanticIconKind.Tv, ["signal"] = SemanticIconKind.Tv,
+        ["mirror"] = SemanticIconKind.Mirror, ["glass"] = SemanticIconKind.Mirror, ["reflect"] = SemanticIconKind.Mirror,
+        ["ghost"] = SemanticIconKind.Ghost, ["shadow"] = SemanticIconKind.Ghost, ["haunt"] = SemanticIconKind.Ghost,
+        ["cool"] = SemanticIconKind.Cool, ["vibe"] = SemanticIconKind.Cool,
+        ["angel"] = SemanticIconKind.Angel, ["halo"] = SemanticIconKind.Angel,
+        ["eyes"] = SemanticIconKind.Eyes, ["look"] = SemanticIconKind.Eyes, ["watch"] = SemanticIconKind.Eyes, ["see"] = SemanticIconKind.Eyes,
+        ["footsteps"] = SemanticIconKind.Footprints, ["walk"] = SemanticIconKind.Footprints, ["step"] = SemanticIconKind.Footprints,
+        ["trophy"] = SemanticIconKind.Trophy, ["win"] = SemanticIconKind.Trophy, ["won"] = SemanticIconKind.Trophy,
+        ["party"] = SemanticIconKind.Party, ["celebrate"] = SemanticIconKind.Party,
+        ["balloon"] = SemanticIconKind.Balloon, ["float"] = SemanticIconKind.Balloon,
+        ["ribbon"] = SemanticIconKind.Ribbon, ["promise"] = SemanticIconKind.Ribbon,
+        ["drop"] = SemanticIconKind.Droplet, ["tear"] = SemanticIconKind.Droplet, ["tears"] = SemanticIconKind.Droplet,
+        ["burn"] = SemanticIconKind.FlameSpark, ["burns"] = SemanticIconKind.FlameSpark, ["burning"] = SemanticIconKind.FlameSpark, ["ignite"] = SemanticIconKind.FlameSpark,
+        ["shine"] = SemanticIconKind.SparkStar, ["shines"] = SemanticIconKind.SparkStar, ["shining"] = SemanticIconKind.SparkStar, ["bright"] = SemanticIconKind.SparkStar,
+        ["fall"] = SemanticIconKind.RainDrop, ["falls"] = SemanticIconKind.RainDrop, ["falling"] = SemanticIconKind.RainDrop,
+        ["afterlight"] = SemanticIconKind.SparkStar, ["horizon"] = SemanticIconKind.Sun, ["breathe"] = SemanticIconKind.Cloud, ["silence"] = SemanticIconKind.Moon
+    };
+
+    private static readonly HashSet<string> s_stopwords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "a", "an", "the", "and", "or", "but", "in", "on", "at", "to", "for", "of", "with",
+        "by", "from", "as", "is", "was", "are", "were", "be", "been", "i", "me", "my",
+        "you", "your", "we", "us", "our", "it", "its", "this", "that", "so", "if", "into", "through", "until", "across", "like"
+    };
+
+    private static readonly HashSet<string> s_unsafeWords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "fuck", "shit", "bitch", "ass", "damn", "hell", "kill", "murder", "gun", "blood", "drugs", "cocaine"
+    };
+
+    private static readonly Dictionary<string, SemanticIconKind> s_phrases = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["times square"] = SemanticIconKind.City,
+        ["shibuya crossing"] = SemanticIconKind.Bridge,
+        ["broken heart"] = SemanticIconKind.BrokenHeart,
+        ["paper moon"] = SemanticIconKind.Moon,
+        ["paper moons"] = SemanticIconKind.Moon,
+        ["window seat"] = SemanticIconKind.WindowSeat,
+        ["shooting star"] = SemanticIconKind.SparkStar,
+        ["falling rain"] = SemanticIconKind.RainDrop,
+        ["new york"] = SemanticIconKind.City,
+        ["san francisco"] = SemanticIconKind.Bridge,
+    };
+
+    public static bool IsFamilyFriendlySafe(string? word, bool familyFriendly = true)
+    {
+        if (!familyFriendly || string.IsNullOrWhiteSpace(word)) return true;
+        return !s_unsafeWords.Contains(StripPunctuation(word));
+    }
+
+    public static bool TryMatchPhraseWindow(IReadOnlyList<string> tokens, int index, out SemanticIconKind icon, bool familyFriendly = true)
+    {
+        icon = SemanticIconKind.None;
+        if (index < 0 || index + 1 >= tokens.Count) return false;
+        string a = StripPunctuation(tokens[index]);
+        string b = StripPunctuation(tokens[index + 1]);
+        if (!IsFamilyFriendlySafe(a, familyFriendly) || !IsFamilyFriendlySafe(b, familyFriendly)) return false;
+        return s_phrases.TryGetValue($"{a} {b}", out icon);
+    }
+
+    public static bool TryExtractUnicodeEmoji(string? rawWord, out string emojiCluster, out SemanticIconKind mappedKind)
+    {
+        emojiCluster = string.Empty;
+        mappedKind = SemanticIconKind.None;
+        if (string.IsNullOrEmpty(rawWord)) return false;
+
+        for (int i = 0; i < rawWord.Length; i++)
+        {
+            if (char.IsHighSurrogate(rawWord[i]) && i + 1 < rawWord.Length && char.IsLowSurrogate(rawWord[i + 1]))
+            {
+                int cp = char.ConvertToUtf32(rawWord[i], rawWord[i + 1]);
+                if (cp >= 0x1F300 && cp <= 0x1FAFF)
+                {
+                    emojiCluster = rawWord.Substring(i, 2);
+                    mappedKind = cp switch
+                    {
+                        0x1F319 or 0x1F31B or 0x1F31C => SemanticIconKind.Moon,
+                        0x1F525 => SemanticIconKind.FlameSpark,
+                        0x1F451 => SemanticIconKind.Crown,
+                        0x1F30A => SemanticIconKind.OceanWave,
+                        0x1F494 => SemanticIconKind.BrokenHeart,
+                        0x1F496 => SemanticIconKind.SparklingHeart,
+                        0x1F4F1 => SemanticIconKind.Phone,
+                        _ => SemanticIconKind.SparkStar
+                    };
+                    return true;
+                }
+                i++;
+            }
+            else if (rawWord[i] is >= '\u2600' and <= '\u27BF')
+            {
+                emojiCluster = rawWord.Substring(i, 1);
+                mappedKind = rawWord[i] switch
+                {
+                    '✨' or '⭐' => SemanticIconKind.SparkStar,
+                    '❤' => SemanticIconKind.HeartPulse,
+                    '⚡' => SemanticIconKind.Lightning,
+                    '❄' => SemanticIconKind.Snow,
+                    '☀' => SemanticIconKind.Sun,
+                    _ => SemanticIconKind.SparkStar
+                };
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public static string? GetPngSlug(SemanticIconKind kind) => kind switch
+    {
+        SemanticIconKind.Moon => "moon",
+        SemanticIconKind.MidnightStars => "sparkles",
+        SemanticIconKind.SparkStar => "star",
+        SemanticIconKind.FlameSpark => "fire",
+        SemanticIconKind.RainDrop => "rain",
+        SemanticIconKind.Droplet => "drop",
+        SemanticIconKind.HeartPulse => "heart",
+        SemanticIconKind.SparklingHeart => "sparkling_heart",
+        SemanticIconKind.BrokenHeart => "broken_heart",
+        SemanticIconKind.Crown => "crown",
+        SemanticIconKind.Phone => "phone",
+        SemanticIconKind.OceanWave => "ocean",
+        SemanticIconKind.StreetRoad or SemanticIconKind.RoadBend => "road",
+        SemanticIconKind.Sun => "sun",
+        SemanticIconKind.Lightning => "lightning",
+        SemanticIconKind.Cloud => "cloud",
+        SemanticIconKind.Snow => "snow",
+        SemanticIconKind.Blossom => "blossom",
+        SemanticIconKind.Rose => "rose",
+        SemanticIconKind.TreeBranch => "tree",
+        SemanticIconKind.Butterfly => "butterfly",
+        SemanticIconKind.Bird => "bird",
+        SemanticIconKind.MusicNote => "music",
+        SemanticIconKind.Headphones => "headphones",
+        SemanticIconKind.Mic => "mic",
+        SemanticIconKind.Guitar => "guitar",
+        SemanticIconKind.ClockTime => "clock",
+        SemanticIconKind.Hourglass => "hourglass",
+        SemanticIconKind.Key => "key",
+        SemanticIconKind.Lock => "lock",
+        SemanticIconKind.Gem => "gem",
+        SemanticIconKind.Money => "money",
+        SemanticIconKind.Plane => "plane",
+        SemanticIconKind.Car => "car",
+        SemanticIconKind.Rocket => "rocket",
+        SemanticIconKind.Boat => "boat",
+        SemanticIconKind.Home => "home",
+        SemanticIconKind.City => "city",
+        SemanticIconKind.Bridge => "bridge",
+        SemanticIconKind.WindowPane => "window",
+        SemanticIconKind.WindowSeat => "seat",
+        SemanticIconKind.PaperSheet or SemanticIconKind.OrigamiFold => "paper",
+        SemanticIconKind.Book => "book",
+        SemanticIconKind.BookmarkSave => "bookmark",
+        SemanticIconKind.CompassNorth => "compass",
+        SemanticIconKind.Map => "map",
+        SemanticIconKind.Pin => "pin",
+        SemanticIconKind.LanternLight => "light",
+        SemanticIconKind.Candle => "candle",
+        SemanticIconKind.Camera => "camera",
+        SemanticIconKind.Film => "film",
+        SemanticIconKind.Tv => "tv",
+        SemanticIconKind.Mirror => "mirror",
+        SemanticIconKind.Crystal => "crystal",
+        SemanticIconKind.Ghost => "ghost",
+        SemanticIconKind.Cool => "cool",
+        SemanticIconKind.Angel => "angel",
+        SemanticIconKind.Eyes => "eyes",
+        SemanticIconKind.Footprints => "footprints",
+        SemanticIconKind.Trophy => "trophy",
+        SemanticIconKind.Party => "party",
+        SemanticIconKind.Balloon => "balloon",
+        SemanticIconKind.Ribbon => "ribbon",
+        _ => null
+    };
+
+    public static string GetUnicodeEmoji(SemanticIconKind kind) => kind switch
+    {
+        SemanticIconKind.Moon => "🌙",
+        SemanticIconKind.MidnightStars => "✨",
+        SemanticIconKind.SparkStar => "🌟",
+        SemanticIconKind.FlameSpark => "🔥",
+        SemanticIconKind.RainDrop => "🌧️",
+        SemanticIconKind.Droplet => "💧",
+        SemanticIconKind.HeartPulse => "❤️",
+        SemanticIconKind.SparklingHeart => "💖",
+        SemanticIconKind.BrokenHeart => "💔",
+        SemanticIconKind.Crown => "👑",
+        SemanticIconKind.Phone => "📱",
+        SemanticIconKind.OceanWave => "🌊",
+        SemanticIconKind.StreetRoad or SemanticIconKind.RoadBend => "🛣️",
+        SemanticIconKind.Sun => "☀️",
+        SemanticIconKind.Lightning => "⚡",
+        SemanticIconKind.Cloud => "☁️",
+        SemanticIconKind.Snow => "❄️",
+        SemanticIconKind.Blossom => "🌸",
+        SemanticIconKind.Rose => "🌹",
+        SemanticIconKind.TreeBranch => "🌳",
+        SemanticIconKind.Butterfly => "🦋",
+        SemanticIconKind.Bird => "🕊️",
+        SemanticIconKind.MusicNote => "🎶",
+        SemanticIconKind.Headphones => "🎧",
+        SemanticIconKind.Mic => "🎤",
+        SemanticIconKind.Guitar => "🎸",
+        SemanticIconKind.ClockTime => "⏰",
+        SemanticIconKind.Hourglass => "⌛",
+        SemanticIconKind.Key => "🔑",
+        SemanticIconKind.Lock => "🔒",
+        SemanticIconKind.Gem => "💎",
+        SemanticIconKind.Money => "💸",
+        SemanticIconKind.Plane => "✈️",
+        SemanticIconKind.Car => "🚗",
+        SemanticIconKind.Rocket => "🚀",
+        SemanticIconKind.Boat => "⛵",
+        SemanticIconKind.Home => "🏠",
+        SemanticIconKind.City => "🌆",
+        SemanticIconKind.Bridge => "🌉",
+        SemanticIconKind.WindowPane => "🪟",
+        SemanticIconKind.WindowSeat => "🪑",
+        SemanticIconKind.PaperSheet or SemanticIconKind.OrigamiFold => "📄",
+        SemanticIconKind.Book => "📖",
+        SemanticIconKind.BookmarkSave => "🔖",
+        SemanticIconKind.CompassNorth => "🧭",
+        SemanticIconKind.Map => "🗺️",
+        SemanticIconKind.Pin => "📍",
+        SemanticIconKind.LanternLight => "💡",
+        SemanticIconKind.Candle => "🕯️",
+        SemanticIconKind.Camera => "📸",
+        SemanticIconKind.Film => "🎞️",
+        SemanticIconKind.Tv => "📺",
+        SemanticIconKind.Mirror => "🪞",
+        SemanticIconKind.Crystal => "🔮",
+        SemanticIconKind.Ghost => "👻",
+        SemanticIconKind.Cool => "😎",
+        SemanticIconKind.Angel => "😇",
+        SemanticIconKind.Eyes => "👀",
+        SemanticIconKind.Footprints => "👣",
+        SemanticIconKind.Trophy => "🏆",
+        SemanticIconKind.Party => "🎉",
+        SemanticIconKind.Balloon => "🎈",
+        SemanticIconKind.Ribbon => "🎀",
+        _ => string.Empty
     };
 
     public static bool TryMatch(string? rawWord, out SemanticIconKind icon)
@@ -190,7 +510,7 @@ public static class IconDictionary
         }
 
         string cleaned = StripPunctuation(rawWord);
-        if (cleaned.Length == 0)
+        if (cleaned.Length == 0 || s_stopwords.Contains(cleaned) || !IsFamilyFriendlySafe(cleaned))
         {
             return false;
         }

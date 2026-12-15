@@ -82,6 +82,12 @@ public sealed class SystemTrayService : IDisposable
     public event EventHandler? AboutRequested;
     public event EventHandler? QuitRequested;
 
+    /// <summary>
+    /// Raised on tray icon context-menu activation when a custom glass flyout window (U6) is registered.
+    /// Falls back cleanly to the Win32 menu when no handler is subscribed.
+    /// </summary>
+    public event EventHandler<(int ScreenX, int ScreenY)>? CustomFlyoutRequested;
+
     public bool IsTrayIconInstalled => _iconAdded;
 
     /// <summary>
@@ -287,6 +293,13 @@ public sealed class SystemTrayService : IDisposable
     {
         if (_hwnd == IntPtr.Zero)
         {
+            return;
+        }
+
+        if (CustomFlyoutRequested is { } flyoutHandler)
+        {
+            GetCursorPos(out POINT cur);
+            flyoutHandler.Invoke(this, (cur.X, cur.Y));
             return;
         }
 

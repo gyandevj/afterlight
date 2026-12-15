@@ -8,8 +8,8 @@ using Vortice.Mathematics;
 namespace Afterlight.Rendering.Scenes.NativeFamily;
 
 /// <summary>
-/// Shared helper utilities for the Native Design scene family (<c>NativeDesignMoney</c>,
-/// <c>NativeDesignMap</c>, <c>NativeDesignNotifications</c>): word-by-word DirectWrite reveal
+/// Shared helper utilities for the Native Design scene family (<c>NativeDesign</c>,
+/// <c>NativeDesignMoney</c>): word-by-word DirectWrite reveal
 /// with zero baseline/width jitter, UTF-16 word span mapping, and smooth easing functions.
 /// </summary>
 internal static class NativeFamilyTextRenderer

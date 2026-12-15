@@ -31,6 +31,7 @@ public sealed class TextLayoutCache : IDisposable
     private const int MaxCachedFormats = 256;
 
     private readonly IDWriteFactory _writeFactory;
+    private readonly BundledFontRegistry _bundledFonts;
     private readonly Dictionary<FormatKey, IDWriteTextFormat> _formats = [];
     private readonly Dictionary<LayoutKey, CachedLayoutEntry> _layouts = [];
     private readonly LinkedList<LayoutKey> _lru = new();
@@ -42,9 +43,11 @@ public sealed class TextLayoutCache : IDisposable
     public TextLayoutCache(IDWriteFactory writeFactory)
     {
         _writeFactory = writeFactory ?? throw new ArgumentNullException(nameof(writeFactory));
+        _bundledFonts = new BundledFontRegistry(writeFactory);
     }
 
     public IDWriteFactory WriteFactory => _writeFactory;
+    public BundledFontRegistry BundledFonts => _bundledFonts;
 
     /// <summary>
     /// Tracks active frame DPI scale and primary font family; automatically invalidates cached
@@ -112,9 +115,10 @@ public sealed class TextLayoutCache : IDisposable
         }
 
         float effectiveSize = Math.Max(1f, sizeKey / 20f);
+        IDWriteFontCollection? fontCollection = _bundledFonts.ResolveCollectionForFamily(resolvedFamily);
         IDWriteTextFormat format = _writeFactory.CreateTextFormat(
             resolvedFamily,
-            fontCollection: null,
+            fontCollection: fontCollection,
             fontWeight,
             fontStyle,
             fontStretch,

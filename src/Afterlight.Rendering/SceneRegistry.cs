@@ -12,6 +12,9 @@ public sealed class SceneRegistry
     private readonly Dictionary<StyleId, ISceneRenderer> _byId = [];
     private readonly List<ISceneRenderer> _ordered = [];
 
+    private Scenes.Diagnostics.FoundationsShowcaseRenderer? _foundationsShowcase;
+    private Scenes.Diagnostics.PaletteSamplerRenderer? _paletteSampler;
+
     public SceneRegistry()
         : this(Assembly.GetExecutingAssembly())
     {
@@ -34,7 +37,8 @@ public sealed class SceneRegistry
 
         foreach (Type type in types)
         {
-            if (type.IsAbstract || type.IsInterface || !interfaceType.IsAssignableFrom(type))
+            if (type.IsAbstract || type.IsInterface || !interfaceType.IsAssignableFrom(type) ||
+                type.Namespace?.EndsWith(".Diagnostics", StringComparison.Ordinal) == true)
             {
                 continue;
             }
@@ -79,10 +83,34 @@ public sealed class SceneRegistry
 
         string normalized = NormalizeToken(nameOrSlug);
 
-        // Friendly aliases for CLI ergonomics
+        if (normalized == "foundations")
+        {
+            renderer = _foundationsShowcase ??= new Scenes.Diagnostics.FoundationsShowcaseRenderer();
+            return true;
+        }
+        if (normalized == "palettesampler")
+        {
+            renderer = _paletteSampler ??= new Scenes.Diagnostics.PaletteSamplerRenderer();
+            return true;
+        }
+
+        // Friendly aliases and Stage 4B legacy roster migration (NativeDesignMap / NativeDesignNotifications -> NativeDesign)
+        if (StyleIdMigration.TryMigrateStyleName(nameOrSlug, out StyleId migratedId, out bool wasMigrated) && wasMigrated)
+        {
+            return _byId.TryGetValue(migratedId, out renderer!);
+        }
+
         if (normalized is "nativethread" or "messagethread" or "thread" or "messages")
         {
             return _byId.TryGetValue(StyleId.NativeDesign, out renderer!);
+        }
+        if (normalized is "thriller" or "actionthriller" or "crimethriller" or "crime" or "s10")
+        {
+            return _byId.TryGetValue(StyleId.ActionCrimeThriller, out renderer!);
+        }
+        if (normalized is "mixed" or "adaptive" or "multistyle" or "s13")
+        {
+            return _byId.TryGetValue(StyleId.Mixed, out renderer!);
         }
 
         foreach (ISceneRenderer candidate in _ordered)
@@ -111,10 +139,20 @@ public sealed class SceneRegistry
             return false;
         }
 
+        if (StyleIdMigration.TryMigrateStyleName(value, out styleId, out _))
+        {
+            return true;
+        }
+
         string normalized = NormalizeToken(value);
         if (normalized is "nativethread" or "messagethread" or "thread" or "messages")
         {
             styleId = StyleId.NativeDesign;
+            return true;
+        }
+        if (normalized is "thriller" or "actionthriller" or "crimethriller" or "crime" or "s10")
+        {
+            styleId = StyleId.ActionCrimeThriller;
             return true;
         }
 

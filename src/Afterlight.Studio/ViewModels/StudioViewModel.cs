@@ -168,7 +168,7 @@ public sealed class DisplaySelectionRowViewModel : INotifyPropertyChanged
 /// Central ViewModel driving the Afterlight Studio window, live preview, 13-style gallery,
 /// Screen / Font / Size / Aesthetics / Lighting / Spotify / Apple Music popovers, and Album Player.
 /// </summary>
-public sealed class StudioViewModel : INotifyPropertyChanged, IDisposable
+public sealed partial class StudioViewModel : INotifyPropertyChanged, IDisposable
 {
     private readonly UserSettingsStore _settingsStore;
     private readonly DisplayRoutingController _displayRouting;
@@ -205,6 +205,7 @@ public sealed class StudioViewModel : INotifyPropertyChanged, IDisposable
     private StageLayerMode _layerMode = StageLayerMode.Together;
 
     private bool _keepScreenAwake;
+    private bool _startMinimizedInTray;
     private bool? _reducedMotionOverride;
     private bool _enableIdleStage;
     private int _idleStageTimeoutMinutes = 5;
@@ -230,7 +231,8 @@ public sealed class StudioViewModel : INotifyPropertyChanged, IDisposable
         WasapiLoopbackAnalyzer? loopbackAnalyzer = null,
         GpuRenderDevice? sharedGpu = null,
         SceneRegistry? sharedRegistry = null,
-        bool enableBackgroundDiscovery = true)
+        bool enableBackgroundDiscovery = true,
+        bool deferUiResources = false)
     {
         _settingsStore = settingsStore ?? new UserSettingsStore();
 
@@ -290,7 +292,10 @@ public sealed class StudioViewModel : INotifyPropertyChanged, IDisposable
         _manualEdgePrimary = _selectedBasePreset.EdgePrimary.A > 0.01f ? _selectedBasePreset.EdgePrimary : PalettePreset.MidnightEmber.EdgePrimary;
         _manualEdgeSecondary = _selectedBasePreset.EdgeSecondary.A > 0.01f ? _selectedBasePreset.EdgeSecondary : PalettePreset.MidnightEmber.EdgeSecondary;
         _keepScreenAwake = saved.KeepScreenAwakeWhilePlaying;
+        _startMinimizedInTray = saved.StartMinimizedInTray;
         _reducedMotionOverride = saved.ReducedMotionOverride;
+        _reduceFlashing = saved.ReduceFlashing;
+        InitializeStage5AState(saved);
         _paletteCrossfader.TransitionToTrackPalette(_selectedBasePreset, 0.0, 0.05);
 
         // Start local 20s demo clock immediately so Frame 1 renders Constellation on ink black with zero delay!
@@ -310,7 +315,10 @@ public sealed class StudioViewModel : INotifyPropertyChanged, IDisposable
 
         SyncStyleTileFlags(saved.PinnedStyles);
         SyncDisplayRows();
-        GenerateAllStaticGalleryThumbnails();
+        if (!deferUiResources)
+        {
+            GenerateAllStaticGalleryThumbnails();
+        }
         RefreshArtworkSnapshot(forceRegenerate: true);
 
         // Wire commands
@@ -327,6 +335,7 @@ public sealed class StudioViewModel : INotifyPropertyChanged, IDisposable
         PreviousStyleCommand = new RelayCommand(_ => StepPreviewStyle(-1));
         NextStyleCommand = new RelayCommand(_ => StepPreviewStyle(+1));
         ToggleShowPresentationCommand = new RelayCommand(_ => ToggleShowPresentation());
+        ToggleFullscreenCommand = new RelayCommand(_ => ToggleFullscreen());
         ShowOnDisplayCommand = new RelayCommand(_ =>
         {
             _displayRouting.ConfirmScreenSelection();
@@ -413,6 +422,7 @@ public sealed class StudioViewModel : INotifyPropertyChanged, IDisposable
     public RelayCommand PreviousStyleCommand { get; }
     public RelayCommand NextStyleCommand { get; }
     public RelayCommand ToggleShowPresentationCommand { get; }
+    public RelayCommand ToggleFullscreenCommand { get; }
     public RelayCommand ShowOnDisplayCommand { get; }
     public RelayCommand ResetTextSizeCommand { get; }
     public RelayCommand ResetColorsCommand { get; }
@@ -789,6 +799,20 @@ public sealed class StudioViewModel : INotifyPropertyChanged, IDisposable
         }
     }
 
+    public bool StartMinimizedInTray
+    {
+        get => _startMinimizedInTray;
+        set
+        {
+            if (_startMinimizedInTray != value)
+            {
+                _startMinimizedInTray = value;
+                PersistUserSettings();
+                Notify();
+            }
+        }
+    }
+
     public bool? ReducedMotionOverride
     {
         get => _reducedMotionOverride;
@@ -1039,10 +1063,19 @@ public sealed class StudioViewModel : INotifyPropertyChanged, IDisposable
     public PerimeterLightOptions BuildLightOptions() => new(
         AnimationMode: _animationMode,
         GradientMode: _gradientMode,
-        PrimaryMixRatio: 0.60f,
+        PrimaryMixRatio: _primaryMixRatio,
         Thickness: _edgeThickness,
-        Glow: _edgeGlow,
-        NotchCompatibility: _notchCompatibility);
+        Glow: _masterLightEnabled ? _edgeGlow : 0f,
+        NotchCompatibility: _notchCompatibility,
+        EnableRotation: _enableRotation,
+        SecondsPerRevolution: _secondsPerRevolution,
+        Direction: _rotationDirection,
+        Lobes: _lobes,
+        Intensity: _masterLightEnabled ? _lightIntensity : 0f,
+        Mode: _lightMode,
+        Preset: _lightPreset,
+        DropEmphasis: _dropEmphasis,
+        BuildResponse: _buildResponse);
 
     public StudioLiveSettingsSnapshot CaptureLiveSettingsSnapshot()
     {
@@ -1067,7 +1100,8 @@ public sealed class StudioViewModel : INotifyPropertyChanged, IDisposable
             BatteryMode30Fps: _batteryMode30Fps,
             ShowStudioInTaskbar: _showStudioInTaskbar,
             ShowAlbumPlayerWindow: _showAlbumPlayerWindow,
-            EnableAudioLoopback: _enableAudioLoopback);
+            EnableAudioLoopback: _enableAudioLoopback,
+            ReduceFlashing: _reduceFlashing);
     }
 
     public (float Envelope, float Transient) SampleAudioMetrics(double timeSeconds, bool isPaused)
@@ -1131,6 +1165,59 @@ public sealed class StudioViewModel : INotifyPropertyChanged, IDisposable
         SyncStyleTileFlags(pins);
         Notify(nameof(IsPreviewedPinned));
         RaiseLiveSettingsChanged();
+    }
+
+    public bool IsFullscreenActive =>
+        _displayRouting.ActiveOutputs.Any(static o => o.SurfaceMode == PresentationSurfaceMode.ImmersiveFullscreen);
+
+    public string FullscreenButtonLabel => IsFullscreenActive ? "Exit Fullscreen" : "Fullscreen";
+
+    public void ToggleFullscreen()
+    {
+        if (IsFullscreenActive)
+        {
+            _displayRouting.ExitAllImmersiveFullscreen();
+        }
+        else
+        {
+            DisplaySelectionItem? target =
+                _displayRouting.DisplayItems.FirstOrDefault(static d => d.LyricsEnabled)
+                ?? _displayRouting.DisplayItems.FirstOrDefault(static d => d.IsPrimary)
+                ?? _displayRouting.DisplayItems.FirstOrDefault();
+            if (target is not null)
+            {
+                _displayRouting.ConfirmScreenSelection();
+                if (!target.LyricsEnabled && !target.EdgeLightEnabled)
+                {
+                    _displayRouting.SetDisplayRouting(target.StableId, lyricsEnabled: true, edgeLightEnabled: true);
+                }
+                _displayRouting.SetSurfaceMode(target.StableId, PresentationSurfaceMode.ImmersiveFullscreen);
+                _displayRouting.ShowPresentation();
+            }
+        }
+        Notify(nameof(IsShowActive));
+        Notify(nameof(ShowLyricsButtonLabel));
+        Notify(nameof(IsFullscreenActive));
+        Notify(nameof(FullscreenButtonLabel));
+        SyncDisplayRows();
+        RaiseLiveSettingsChanged();
+    }
+
+    public void EnsureGalleryThumbnailsGenerated()
+    {
+        if (StyleTiles.Any(static t => t.Thumbnail is null))
+        {
+            GenerateAllStaticGalleryThumbnails();
+        }
+    }
+
+    public void ReleaseStudioUiResources()
+    {
+        foreach (StyleTileViewModel tile in StyleTiles)
+        {
+            tile.Thumbnail = null;
+        }
+        _previewRenderer.ReleaseCachedResources();
     }
 
     public void ToggleShowPresentation()
@@ -1340,7 +1427,10 @@ public sealed class StudioViewModel : INotifyPropertyChanged, IDisposable
         s.FontFamilyName = _selectedFontSlot.ResolvedWindowsFamily;
         s.PalettePresetName = _selectedBasePreset.Name;
         s.KeepScreenAwakeWhilePlaying = _keepScreenAwake;
+        s.StartMinimizedInTray = _startMinimizedInTray;
         s.ReducedMotionOverride = _reducedMotionOverride;
+        s.ReduceFlashing = _reduceFlashing;
+        s.SavedLooks = [.. SavedLooks];
         _settingsStore.Save(s);
     }
 
