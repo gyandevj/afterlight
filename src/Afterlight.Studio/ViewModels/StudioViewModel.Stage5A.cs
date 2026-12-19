@@ -492,7 +492,9 @@ public sealed partial class StudioViewModel
                 heightPx: 160,
                 fontFamilyName: _selectedFontSlot.ResolvedWindowsFamily,
                 userPalette: userPal,
-                freezeBitmap: true);
+                freezeBitmap: false,
+                textGlowIntensity: _textGlowIntensity,
+                albumArtwork: _currentAlbumArtwork);
             return tile.StyleId;
         }
 

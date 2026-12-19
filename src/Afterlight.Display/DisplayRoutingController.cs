@@ -416,6 +416,7 @@ public sealed class DisplayRoutingController : IDisposable
                 PinnedStyles = [.. _settings.PinnedStyles],
                 PalettePresetName = _settings.PalettePresetName,
                 TextSizeScale = _settings.TextSizeScale,
+                TextGlowIntensity = _settings.TextGlowIntensity,
                 FontFamilyName = _settings.FontFamilyName,
                 KeepScreenAwakeWhilePlaying = _settings.KeepScreenAwakeWhilePlaying,
                 ReducedMotionOverride = _settings.ReducedMotionOverride,

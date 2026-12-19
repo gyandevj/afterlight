@@ -259,6 +259,54 @@ public sealed class Stage5AStudioRedesignTests
         Assert.Contains(studioBuf, b => b != 0);
     }
 
+    [Fact]
+    public void StudioAsyncPreviewWorker_ScheduleIsNonBlocking_AndConsumesCompletedFrame()
+    {
+        RunOnSta(() =>
+        {
+            using var renderer = new Afterlight.Studio.Controls.Direct2DPreviewRenderer();
+            LyricDocument doc = DemoFixtureV2.CreateDocument();
+            var req = new Afterlight.Studio.Controls.PreviewRenderRequest(
+                StyleId: StyleId.Constellation,
+                Document: doc,
+                TimeSeconds: 14.0,
+                IsPaused: false,
+                WidthPx: 640,
+                HeightPx: 360,
+                DpiScale: 1f,
+                TextSizeScale: 1f,
+                TextGlowIntensity: 0f,
+                FontFamilyName: "Inter",
+                Palette: PalettePreset.AlbumWarmSunset,
+                ReducedMotion: false,
+                LayerMode: StageLayerMode.Together,
+                LightOptions: PerimeterLightOptions.Standard,
+                AudioEnvelope: 0.4f,
+                AudioTransient: 0.1f);
+
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            renderer.ScheduleAsyncPreviewFrame(req);
+            sw.Stop();
+            Assert.True(sw.Elapsed.TotalMilliseconds < 25.0, $"ScheduleAsyncPreviewFrame blocked caller for {sw.Elapsed.TotalMilliseconds:F2} ms.");
+
+            System.Windows.Media.Imaging.WriteableBitmap? bmp = null;
+            DateTime deadline = DateTime.UtcNow.AddSeconds(5);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (renderer.TryConsumeLatestPreviewBitmap(out bmp) && bmp is not null)
+                {
+                    break;
+                }
+                Thread.Sleep(15);
+            }
+
+            Assert.NotNull(bmp);
+            Assert.Equal(640, bmp!.PixelWidth);
+            Assert.Equal(360, bmp.PixelHeight);
+            Assert.False(renderer.ThumbnailCompositor.EnablePostChain);
+        });
+    }
+
     private static void RunOnSta(Action action)
     {
         Exception? caught = null;

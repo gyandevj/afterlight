@@ -177,9 +177,9 @@ public sealed class Stage4CMixedTests : IClassFixture<GpuSceneTestFixture>
         LookProfile? midLook = renderer.ResolveLookProfile(in midState);
         Assert.NotNull(midLook);
 
-        // Mid-transition bloom & grain must lie strictly between outgoing and NativeDesign Clean profiles!
-        Assert.True(midLook!.BloomIntensity < fromLook.BloomIntensity && midLook.BloomIntensity > toLook.BloomIntensity,
-            $"Expected mid BloomIntensity between {toLook.BloomIntensity} and {fromLook.BloomIntensity}, got {midLook.BloomIntensity}");
+        // Mid-transition vignette & grain must lie strictly between outgoing and NativeDesign Clean profiles!
+        Assert.True(midLook!.VignetteAmount < fromLook.VignetteAmount && midLook.VignetteAmount > toLook.VignetteAmount,
+            $"Expected mid VignetteAmount between {toLook.VignetteAmount} and {fromLook.VignetteAmount}, got {midLook.VignetteAmount}");
         Assert.True(midLook.GrainAmount < fromLook.GrainAmount && midLook.GrainAmount > toLook.GrainAmount,
             $"Expected mid GrainAmount between {toLook.GrainAmount} and {fromLook.GrainAmount}, got {midLook.GrainAmount}");
 

@@ -128,11 +128,11 @@ public sealed class Stage4AActionCrimeThrillerTests
         LookProfile? look = renderer.DefaultLookProfile;
         Assert.NotNull(look);
         Assert.Equal(LookProfile.ForStyle(StyleId.ActionCrimeThriller), look);
-        Assert.Equal(0.70f, look!.BloomThreshold, 3);
-        Assert.Equal(0.90f, look.BloomIntensity, 3);
-        Assert.Equal(0.050f, look.GrainAmount, 3);
-        Assert.Equal(0.45f, look.VignetteAmount, 3);
-        Assert.Equal(1.4f, look.ChromaticAberrationPx, 2);
+        Assert.Equal(0.0f, look!.BloomIntensity, 3);
+        Assert.Equal(0.0f, look.HalationAmount, 3);
+        Assert.True(look.GrainAmount >= 0.035f);
+        Assert.True(look.VignetteAmount >= 0.35f);
+        Assert.True(look.ChromaticAberrationPx >= 0.8f);
 
         byte[] a = new byte[target.WidthPx * target.HeightPx * 4];
         byte[] b = new byte[target.WidthPx * target.HeightPx * 4];

@@ -318,6 +318,16 @@ public readonly record struct AudioFrameMetrics(
     float Envelope,
     float Transient);
 
+/// <summary>
+/// Immutable downscaled BGRA album artwork snapshot passed to GPU backdrop shaders
+/// (such as Constellation's liquid-glass flowing album background) with zero per-frame allocations.
+/// </summary>
+public sealed record AlbumArtworkFrame(
+    ulong VersionId,
+    int Width,
+    int Height,
+    byte[] BgraPixels);
+
 public sealed record SceneFrameState(
     LyricDocument Document,
     double TimeSeconds,
@@ -345,4 +355,6 @@ public sealed record SceneFrameState(
     Afterlight.Core.Color.ScenePalette? ResolvedPalette = null,
     LookProfile? ActiveLook = null,
     QualityTier Quality = QualityTier.High,
-    bool ReduceFlashing = false);
+    bool ReduceFlashing = false,
+    float TextGlowIntensity = 0f,
+    AlbumArtworkFrame? AlbumArtwork = null);

@@ -33,6 +33,42 @@ public sealed class PostChainRenderer : IDisposable
         public Vector4 HighlightColor;
     }
 
+    private const int MaxPooledTargets = 4;
+
+    private sealed class TargetSlot : IDisposable
+    {
+        public int W;
+        public int H;
+        public int Bw;
+        public int Bh;
+        public float Dpi;
+        public long LastUsedStamp;
+
+        public ID3D11Texture2D? SceneTex;
+        public ID3D11ShaderResourceView? SceneSrv;
+        public ID2D1Bitmap1? SceneD2DBitmap;
+
+        public ID3D11Texture2D? BloomTexA;
+        public ID3D11RenderTargetView? BloomRtvA;
+        public ID3D11ShaderResourceView? BloomSrvA;
+
+        public ID3D11Texture2D? BloomTexB;
+        public ID3D11RenderTargetView? BloomRtvB;
+        public ID3D11ShaderResourceView? BloomSrvB;
+
+        public ID3D11Texture2D? OutTex;
+        public ID3D11RenderTargetView? OutRtv;
+        public ID2D1Bitmap1? OutD2DBitmap;
+
+        public void Dispose()
+        {
+            OutD2DBitmap?.Dispose(); OutRtv?.Dispose(); OutTex?.Dispose();
+            BloomSrvA?.Dispose(); BloomRtvA?.Dispose(); BloomTexA?.Dispose();
+            BloomSrvB?.Dispose(); BloomRtvB?.Dispose(); BloomTexB?.Dispose();
+            SceneD2DBitmap?.Dispose(); SceneSrv?.Dispose(); SceneTex?.Dispose();
+        }
+    }
+
     private ID3D11VertexShader? _vs;
     private ID3D11PixelShader? _psBright;
     private ID3D11PixelShader? _psBlur;
@@ -40,32 +76,16 @@ public sealed class PostChainRenderer : IDisposable
     private ID3D11SamplerState? _linearSampler;
     private ID3D11Buffer? _cb;
 
-    private ID3D11Texture2D? _sceneTex;
-    private ID3D11ShaderResourceView? _sceneSrv;
-    private ID2D1Bitmap1? _sceneD2DBitmap;
+    private readonly List<TargetSlot> _targetPool = new(MaxPooledTargets);
+    private TargetSlot? _activeSlot;
+    private long _stampCounter;
 
-    private ID3D11Texture2D? _bloomTexA;
-    private ID3D11RenderTargetView? _bloomRtvA;
-    private ID3D11ShaderResourceView? _bloomSrvA;
-
-    private ID3D11Texture2D? _bloomTexB;
-    private ID3D11RenderTargetView? _bloomRtvB;
-    private ID3D11ShaderResourceView? _bloomSrvB;
-
-    private ID3D11Texture2D? _outTex;
-    private ID3D11RenderTargetView? _outRtv;
-    private ID2D1Bitmap1? _outD2DBitmap;
-
-    private int _w;
-    private int _h;
-    private int _bw;
-    private int _bh;
-    private float _dpi;
     private bool _initAttempted;
     private bool _available;
     private bool _disposed;
 
     public bool EnableTonemap { get; set; } = true;
+    public int TargetAllocationsForDiagnostics { get; private set; }
 
     public bool TryBeginSceneTarget(
         GpuRenderDevice gpu,
@@ -85,8 +105,8 @@ public sealed class PostChainRenderer : IDisposable
         }
         if (!_available) return false;
 
-        EnsureTargets(gpu, widthPx, heightPx, dpiScale, bloomScale);
-        sceneTarget = _sceneD2DBitmap;
+        _activeSlot = EnsureTargets(gpu, widthPx, heightPx, dpiScale, bloomScale);
+        sceneTarget = _activeSlot?.SceneD2DBitmap;
         return sceneTarget is not null;
     }
 
@@ -96,19 +116,23 @@ public sealed class PostChainRenderer : IDisposable
         double timeSeconds,
         QualityTier quality)
     {
-        if (!_available || _sceneSrv is null || _bloomRtvA is null || _bloomRtvB is null || _outRtv is null || _outD2DBitmap is null)
+        TargetSlot? slot = _activeSlot;
+        if (!_available || slot is null || slot.SceneSrv is null || slot.BloomRtvA is null || slot.BloomRtvB is null || slot.OutRtv is null || slot.OutD2DBitmap is null)
         {
             return null;
         }
 
         ID3D11DeviceContext d3d = gpu.D3DContext;
         bool allowHalationCa = quality >= QualityTier.Balanced;
+        float effBloom = MathF.Max(0f, look.BloomIntensity);
+        float effHalation = allowHalationCa ? MathF.Max(0f, look.HalationAmount) : 0f;
+        bool runBloomPasses = effBloom > 0.001f || effHalation > 0.001f;
 
         float grainPhase = MathF.Floor((float)(timeSeconds * MathF.Max(1f, look.GrainHz)));
         var cb = new PostCBuffer
         {
-            ResAndScale = new Vector4(_w, _h, look.BloomThreshold, look.BloomIntensity),
-            GradeParams = new Vector4(allowHalationCa ? look.HalationAmount : 0f, look.GrainAmount, look.VignetteAmount, allowHalationCa ? look.ChromaticAberrationPx : 0f),
+            ResAndScale = new Vector4(slot.W, slot.H, look.BloomThreshold, runBloomPasses ? effBloom : 0f),
+            GradeParams = new Vector4(runBloomPasses ? effHalation : 0f, look.GrainAmount, look.VignetteAmount, allowHalationCa ? look.ChromaticAberrationPx : 0f),
             ToneParams = new Vector4(look.Contrast, look.Saturation, look.BlackLift, EnableTonemap ? 1f : 0f),
             TimeAndSplit = new Vector4(grainPhase, look.ShadowAmount, look.HighlightAmount, 1.0f),
             HalationColor = new Vector4(look.HalationColor.R, look.HalationColor.G, look.HalationColor.B, 1f),
@@ -122,55 +146,80 @@ public sealed class PostChainRenderer : IDisposable
         d3d.PSSetSampler(0, _linearSampler!);
         d3d.PSSetConstantBuffer(0, _cb!);
 
-        // 1. Bright-pass -> bloomA
-        d3d.UpdateSubresource(in cb, _cb!);
-        d3d.OMSetRenderTargets(_bloomRtvA);
-        d3d.RSSetViewport(new Viewport(0, 0, _bw, _bh, 0f, 1f));
-        d3d.PSSetShader(_psBright);
-        d3d.PSSetShaderResource(0, _sceneSrv);
-        d3d.Draw(3, 0);
+        if (runBloomPasses)
+        {
+            // 1. Bright-pass -> bloomA
+            d3d.UpdateSubresource(in cb, _cb!);
+            d3d.OMSetRenderTargets(slot.BloomRtvA);
+            d3d.RSSetViewport(new Viewport(0, 0, slot.Bw, slot.Bh, 0f, 1f));
+            d3d.PSSetShader(_psBright);
+            d3d.PSSetShaderResource(0, slot.SceneSrv);
+            d3d.Draw(3, 0);
 
-        // 2. Horizontal blur -> bloomB
-        cb.TimeAndSplit.W = 1.0f;
-        d3d.UpdateSubresource(in cb, _cb!);
-        d3d.OMSetRenderTargets(_bloomRtvB);
-        d3d.PSSetShader(_psBlur);
-        d3d.PSSetShaderResource(0, _bloomSrvA!);
-        d3d.Draw(3, 0);
+            // 2. Horizontal blur -> bloomB
+            cb.TimeAndSplit.W = 1.0f;
+            d3d.UpdateSubresource(in cb, _cb!);
+            d3d.OMSetRenderTargets(slot.BloomRtvB);
+            d3d.PSSetShader(_psBlur);
+            d3d.PSSetShaderResource(0, slot.BloomSrvA!);
+            d3d.Draw(3, 0);
 
-        // 3. Vertical blur -> bloomA
-        cb.TimeAndSplit.W = -1.0f;
-        d3d.UpdateSubresource(in cb, _cb!);
-        d3d.OMSetRenderTargets(_bloomRtvA);
-        d3d.PSSetShaderResource(0, _bloomSrvB!);
-        d3d.Draw(3, 0);
+            // 3. Vertical blur -> bloomA
+            cb.TimeAndSplit.W = -1.0f;
+            d3d.UpdateSubresource(in cb, _cb!);
+            d3d.OMSetRenderTargets(slot.BloomRtvA);
+            d3d.PSSetShaderResource(0, slot.BloomSrvB!);
+            d3d.Draw(3, 0);
+        }
+        else
+        {
+            d3d.UpdateSubresource(in cb, _cb!);
+        }
 
-        // 4. Composite & Grade -> outTex
-        d3d.OMSetRenderTargets(_outRtv);
-        d3d.RSSetViewport(new Viewport(0, 0, _w, _h, 0f, 1f));
+        // 4. Composite & Grade -> outTex (bloomSrvA multiplied by 0 when bloom disabled)
+        d3d.OMSetRenderTargets(slot.OutRtv);
+        d3d.RSSetViewport(new Viewport(0, 0, slot.W, slot.H, 0f, 1f));
         d3d.PSSetShader(_psComposite);
-        d3d.PSSetShaderResource(0, _sceneSrv);
-        d3d.PSSetShaderResource(1, _bloomSrvA!);
+        d3d.PSSetShaderResource(0, slot.SceneSrv);
+        d3d.PSSetShaderResource(1, slot.BloomSrvA!);
         d3d.Draw(3, 0);
 
         d3d.PSSetShaderResource(0, null!);
         d3d.PSSetShaderResource(1, null!);
         d3d.OMSetRenderTargets((ID3D11RenderTargetView)null!);
-        return _outD2DBitmap;
+        return slot.OutD2DBitmap;
     }
 
-    private void EnsureTargets(GpuRenderDevice gpu, int w, int h, float dpiScale, float bloomScale)
+    private TargetSlot EnsureTargets(GpuRenderDevice gpu, int w, int h, float dpiScale, float bloomScale)
     {
         int bw = Math.Max(4, (int)MathF.Round(w * Math.Clamp(bloomScale, 0.25f, 0.5f)));
         int bh = Math.Max(4, (int)MathF.Round(h * Math.Clamp(bloomScale, 0.25f, 0.5f)));
         float safeDpi = dpiScale > 0.1f ? dpiScale : 1f;
+        long stamp = ++_stampCounter;
 
-        if (_sceneTex is not null && _w == w && _h == h && _bw == bw && _bh == bh && MathF.Abs(_dpi - safeDpi) < 0.01f)
+        for (int i = 0; i < _targetPool.Count; i++)
         {
-            return;
+            TargetSlot existing = _targetPool[i];
+            if (existing.W == w && existing.H == h && existing.Bw == bw && existing.Bh == bh && MathF.Abs(existing.Dpi - safeDpi) < 0.01f)
+            {
+                existing.LastUsedStamp = stamp;
+                return existing;
+            }
         }
 
-        ReleaseTargets();
+        if (_targetPool.Count >= MaxPooledTargets)
+        {
+            int oldestIdx = 0;
+            for (int i = 1; i < _targetPool.Count; i++)
+            {
+                if (_targetPool[i].LastUsedStamp < _targetPool[oldestIdx].LastUsedStamp)
+                {
+                    oldestIdx = i;
+                }
+            }
+            _targetPool[oldestIdx].Dispose();
+            _targetPool.RemoveAt(oldestIdx);
+        }
 
         var fullDesc = new Texture2DDescription
         {
@@ -189,33 +238,36 @@ public sealed class PostChainRenderer : IDisposable
         bloomDesc.Height = (uint)bh;
         bloomDesc.Format = Format.R16G16B16A16_Float;
 
-        _sceneTex = gpu.D3DDevice.CreateTexture2D(fullDesc);
-        _sceneSrv = gpu.D3DDevice.CreateShaderResourceView(_sceneTex);
-        using (IDXGISurface surf = _sceneTex.QueryInterface<IDXGISurface>())
+        var slot = new TargetSlot { W = w, H = h, Bw = bw, Bh = bh, Dpi = safeDpi, LastUsedStamp = stamp };
+        slot.SceneTex = gpu.D3DDevice.CreateTexture2D(fullDesc);
+        slot.SceneSrv = gpu.D3DDevice.CreateShaderResourceView(slot.SceneTex);
+        using (IDXGISurface surf = slot.SceneTex.QueryInterface<IDXGISurface>())
         {
-            _sceneD2DBitmap = gpu.D2DContext.CreateBitmapFromDxgiSurface(surf, new BitmapProperties1(
+            slot.SceneD2DBitmap = gpu.D2DContext.CreateBitmapFromDxgiSurface(surf, new BitmapProperties1(
                 new Vortice.DCommon.PixelFormat(Format.B8G8R8A8_UNorm, Vortice.DCommon.AlphaMode.Premultiplied),
                 96f * safeDpi, 96f * safeDpi, BitmapOptions.Target));
         }
 
-        _bloomTexA = gpu.D3DDevice.CreateTexture2D(bloomDesc);
-        _bloomRtvA = gpu.D3DDevice.CreateRenderTargetView(_bloomTexA);
-        _bloomSrvA = gpu.D3DDevice.CreateShaderResourceView(_bloomTexA);
+        slot.BloomTexA = gpu.D3DDevice.CreateTexture2D(bloomDesc);
+        slot.BloomRtvA = gpu.D3DDevice.CreateRenderTargetView(slot.BloomTexA);
+        slot.BloomSrvA = gpu.D3DDevice.CreateShaderResourceView(slot.BloomTexA);
 
-        _bloomTexB = gpu.D3DDevice.CreateTexture2D(bloomDesc);
-        _bloomRtvB = gpu.D3DDevice.CreateRenderTargetView(_bloomTexB);
-        _bloomSrvB = gpu.D3DDevice.CreateShaderResourceView(_bloomTexB);
+        slot.BloomTexB = gpu.D3DDevice.CreateTexture2D(bloomDesc);
+        slot.BloomRtvB = gpu.D3DDevice.CreateRenderTargetView(slot.BloomTexB);
+        slot.BloomSrvB = gpu.D3DDevice.CreateShaderResourceView(slot.BloomTexB);
 
-        _outTex = gpu.D3DDevice.CreateTexture2D(fullDesc);
-        _outRtv = gpu.D3DDevice.CreateRenderTargetView(_outTex);
-        using (IDXGISurface outSurf = _outTex.QueryInterface<IDXGISurface>())
+        slot.OutTex = gpu.D3DDevice.CreateTexture2D(fullDesc);
+        slot.OutRtv = gpu.D3DDevice.CreateRenderTargetView(slot.OutTex);
+        using (IDXGISurface outSurf = slot.OutTex.QueryInterface<IDXGISurface>())
         {
-            _outD2DBitmap = gpu.D2DContext.CreateBitmapFromDxgiSurface(outSurf, new BitmapProperties1(
+            slot.OutD2DBitmap = gpu.D2DContext.CreateBitmapFromDxgiSurface(outSurf, new BitmapProperties1(
                 new Vortice.DCommon.PixelFormat(Format.B8G8R8A8_UNorm, Vortice.DCommon.AlphaMode.Premultiplied),
                 96f * safeDpi, 96f * safeDpi, BitmapOptions.None));
         }
 
-        _w = w; _h = h; _bw = bw; _bh = bh; _dpi = safeDpi;
+        TargetAllocationsForDiagnostics++;
+        _targetPool.Add(slot);
+        return slot;
     }
 
     private bool TryInit(GpuRenderDevice gpu)
@@ -281,14 +333,12 @@ public sealed class PostChainRenderer : IDisposable
 
     private void ReleaseTargets()
     {
-        _outD2DBitmap?.Dispose(); _outRtv?.Dispose(); _outTex?.Dispose();
-        _bloomSrvA?.Dispose(); _bloomRtvA?.Dispose(); _bloomTexA?.Dispose();
-        _bloomSrvB?.Dispose(); _bloomRtvB?.Dispose(); _bloomTexB?.Dispose();
-        _sceneD2DBitmap?.Dispose(); _sceneSrv?.Dispose(); _sceneTex?.Dispose();
-        _outD2DBitmap = null; _outRtv = null; _outTex = null;
-        _bloomSrvA = null; _bloomRtvA = null; _bloomTexA = null;
-        _bloomSrvB = null; _bloomRtvB = null; _bloomTexB = null;
-        _sceneD2DBitmap = null; _sceneSrv = null; _sceneTex = null;
+        for (int i = 0; i < _targetPool.Count; i++)
+        {
+            _targetPool[i].Dispose();
+        }
+        _targetPool.Clear();
+        _activeSlot = null;
     }
 
     public void Dispose()

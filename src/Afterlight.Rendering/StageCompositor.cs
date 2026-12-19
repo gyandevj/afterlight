@@ -31,6 +31,7 @@ public sealed class StageCompositor : IDisposable
     private readonly TextLayoutCache _textCache;
     private readonly PerimeterLightRenderer _perimeterLight;
     private readonly PostChainRenderer _postChain;
+    private readonly LiquidGlassBackdropRenderer _liquidGlass;
     private bool _disposed;
 
     public StageCompositor(GpuRenderDevice gpu)
@@ -39,11 +40,18 @@ public sealed class StageCompositor : IDisposable
         _textCache = new TextLayoutCache(gpu.WriteFactory);
         _perimeterLight = new PerimeterLightRenderer();
         _postChain = new PostChainRenderer();
+        _liquidGlass = new LiquidGlassBackdropRenderer();
     }
 
     public TextLayoutCache TextCache => _textCache;
     public PerimeterLightRenderer PerimeterLight => _perimeterLight;
     public PostChainRenderer PostChain => _postChain;
+    public LiquidGlassBackdropRenderer LiquidGlass => _liquidGlass;
+
+    /// <summary>
+    /// Can be disabled on tiny StyleCard thumbnail compositors to avoid unnecessary multi-pass work.
+    /// </summary>
+    public bool EnablePostChain { get; set; } = true;
 
     public void RenderFrame(
         ID2D1Bitmap1 targetBitmap,
@@ -75,6 +83,24 @@ public sealed class StageCompositor : IDisposable
 
         _textCache.SyncFrameContext(dpiScale, state.FontFamilyName);
 
+        int pxW = Math.Max(8, (int)MathF.Round(state.WidthDip * dpiScale));
+        int pxH = Math.Max(8, (int)MathF.Round(state.HeightDip * dpiScale));
+
+        bool hasVisibleLyrics = state.Document.Lines.Count > 0 &&
+                                state.Document.Precision is not (TimingPrecision.None or TimingPrecision.Instrumental);
+
+        // Pre-render Constellation's flowing liquid-glass blurred album-cover backdrop on D3D11
+        // before opening the Direct2D BeginDraw pass (OpaqueStage / Fullscreen / Studio preview only).
+        ID2D1Bitmap1? liquidGlassBmp = null;
+        if (layerMode != StageLayerMode.LightOnly &&
+            hasVisibleLyrics &&
+            backgroundMode == StageBackgroundMode.OpaqueStage &&
+            sceneRenderer?.StyleId == StyleId.Constellation &&
+            !state.Palette.OledBlackout)
+        {
+            liquidGlassBmp = _liquidGlass.RenderBackdrop(_gpu, pxW, pxH, dpiScale, in state);
+        }
+
         context.Target = targetBitmap;
         context.SetDpi(dpi, dpi);
         context.AntialiasMode = AntialiasMode.PerPrimitive;
@@ -90,19 +116,32 @@ public sealed class StageCompositor : IDisposable
 
             context.Clear(clearColor);
 
+            if (liquidGlassBmp is not null)
+            {
+                context.DrawImage(
+                    liquidGlassBmp,
+                    new System.Numerics.Vector2(0f, 0f),
+                    new Rect(0f, 0f, state.WidthDip, state.HeightDip),
+                    InterpolationMode.Linear,
+                    CompositeMode.SourceOver);
+            }
+
             if (layerMode != StageLayerMode.LightOnly && sceneRenderer is not null)
             {
                 context.Transform = System.Numerics.Matrix3x2.Identity;
-                LookProfile? look = state.ActiveLook
+                LookProfile? rawLook = state.ActiveLook
                     ?? (sceneRenderer is IDynamicLookSceneRenderer dynamicLook ? dynamicLook.ResolveLookProfile(in state) : null)
                     ?? sceneRenderer.DefaultLookProfile;
-                bool hasVisibleLyrics = state.Document.Lines.Count > 0 &&
-                                        state.Document.Precision is not (TimingPrecision.None or TimingPrecision.Instrumental);
+                LookProfile? look = rawLook?.WithTextGlow(state.TextGlowIntensity);
 
-                if (look is not null &&
+                // Fast-path: bypass intermediate post-chain copy when disabled, Low quality, or LookProfile is a no-op!
+                if (EnablePostChain &&
+                    look is not null &&
+                    !look.IsNoOp &&
+                    state.Quality != QualityTier.Low &&
                     hasVisibleLyrics &&
                     backgroundMode == StageBackgroundMode.OpaqueStage &&
-                    _postChain.TryBeginSceneTarget(_gpu, (int)MathF.Round(state.WidthDip * dpiScale), (int)MathF.Round(state.HeightDip * dpiScale), dpiScale, 0.5f, out ID2D1Bitmap1? sceneBmp) &&
+                    _postChain.TryBeginSceneTarget(_gpu, pxW, pxH, dpiScale, 0.5f, out ID2D1Bitmap1? sceneBmp) &&
                     sceneBmp is not null)
                 {
                     context.EndDraw();
@@ -160,6 +199,7 @@ public sealed class StageCompositor : IDisposable
             return;
         }
         _disposed = true;
+        _liquidGlass.Dispose();
         _postChain.Dispose();
         _perimeterLight.Dispose();
         _textCache.Dispose();

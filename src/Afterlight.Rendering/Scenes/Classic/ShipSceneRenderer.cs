@@ -325,23 +325,26 @@ public sealed class ShipSceneRenderer : ISceneRenderer, IDisposable
             context.Transform = local * prevTransform;
             Vector2 topLeft = new(-metrics.WidthDip * 0.5f, -metrics.HeightDip * 0.5f);
 
-            // Dramatic 2-frame drop flash + anamorphic horizontal editorial streak behind drop hero slam!
+            // Crisp editorial horizontal drop rule (optional radial behind-text glow only when TextGlowIntensity > 0)
             if (item.DropFlash > 0.05f)
             {
-                float rx = metrics.WidthDip * 0.78f + item.FontSize * 0.65f;
-                float ry = metrics.HeightDip * 0.92f + item.FontSize * 0.45f;
-                _stopScratch3[0] = new GradientStop(0.0f, pal.Glow1.ToColor4(0.48f * item.DropFlash * masterAlpha));
-                _stopScratch3[1] = new GradientStop(0.45f, pal.Accent1.ToColor4(0.22f * item.DropFlash * masterAlpha));
-                _stopScratch3[2] = new GradientStop(1.0f, new Color4(0f, 0f, 0f, 0f));
-                using ID2D1GradientStopCollection fStops = context.CreateGradientStopCollection(_stopScratch3);
-                using ID2D1RadialGradientBrush fGrad = context.CreateRadialGradientBrush(
-                    new RadialGradientBrushProperties { Center = Vector2.Zero, RadiusX = rx, RadiusY = ry }, fStops);
-                context.FillEllipse(new Ellipse(Vector2.Zero, rx, ry), fGrad);
+                if (state.TextGlowIntensity > 0.01f)
+                {
+                    float rx = metrics.WidthDip * 0.78f + item.FontSize * 0.65f;
+                    float ry = metrics.HeightDip * 0.92f + item.FontSize * 0.45f;
+                    _stopScratch3[0] = new GradientStop(0.0f, pal.Glow1.ToColor4(0.48f * item.DropFlash * masterAlpha * state.TextGlowIntensity));
+                    _stopScratch3[1] = new GradientStop(0.45f, pal.Accent1.ToColor4(0.22f * item.DropFlash * masterAlpha * state.TextGlowIntensity));
+                    _stopScratch3[2] = new GradientStop(1.0f, new Color4(0f, 0f, 0f, 0f));
+                    using ID2D1GradientStopCollection fStops = context.CreateGradientStopCollection(_stopScratch3);
+                    using ID2D1RadialGradientBrush fGrad = context.CreateRadialGradientBrush(
+                        new RadialGradientBrushProperties { Center = Vector2.Zero, RadiusX = rx, RadiusY = ry }, fStops);
+                    context.FillEllipse(new Ellipse(Vector2.Zero, rx, ry), fGrad);
+                }
 
                 // Crisp horizontal editorial flash flare
                 float flareW = w * 0.86f;
                 float flareH = Math.Clamp(h * 0.008f, 4f, 10f);
-                _brush!.Color = pal.Glow1.ToColor4(0.32f * item.DropFlash * masterAlpha);
+                _brush!.Color = pal.Glow1.ToColor4(0.26f * item.DropFlash * masterAlpha);
                 context.FillRectangle(new Rect(-flareW * 0.5f, -flareH * 0.5f, flareW, flareH), _brush);
             }
 
@@ -475,7 +478,7 @@ public sealed class ShipSceneRenderer : ISceneRenderer, IDisposable
         _p0Blur.SetInput(0, _p0Bmp, true);
         _p0Blur.StandardDeviation = blurStdDev;
         _p0Blur.BorderMode = BorderMode.Soft;
-        _p0Blur.Optimization = GaussianBlurOptimization.Quality;
+        _p0Blur.Optimization = GaussianBlurOptimization.Speed;
         context.DrawImage(_p0Blur);
     }
 

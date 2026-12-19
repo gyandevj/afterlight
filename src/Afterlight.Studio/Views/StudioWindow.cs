@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
@@ -7,6 +8,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
 using System.Windows.Shell;
 using System.Windows.Threading;
 using Afterlight.Core;
@@ -37,6 +39,7 @@ public sealed class StudioWindow : Window
     private readonly DispatcherTimer _renderTimer;
     private readonly DispatcherTimer _toastTimer;
     private int _frameTickCounter;
+    private long _lastInteractiveChangeTick;
     private bool _isCompactDrawerOpen;
     private bool _isCompactMode;
 
@@ -195,11 +198,11 @@ public sealed class StudioWindow : Window
         BuildStyleCards();
         RebuildInspectorTabContent(animate: false);
 
-        // Timers: live preview (30 fps playing / 200 ms paused) + 12 fps round-robin StyleCard updates
+        // Timers: non-blocking async preview dispatcher (30 fps playing / 200 ms paused) + calm StyleCard updates
         _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.2) };
         _toastTimer.Tick += (_, _) => { _toastTimer.Stop(); _toastBanner.Hide(_vm.EffectiveReducedMotion); };
 
-        _renderTimer = new DispatcherTimer(DispatcherPriority.Render)
+        _renderTimer = new DispatcherTimer(DispatcherPriority.Background)
         {
             Interval = TimeSpan.FromMilliseconds(33)
         };
@@ -865,23 +868,69 @@ public sealed class StudioWindow : Window
 
     private void OnRenderTimerTick(object? sender, EventArgs e)
     {
-        if (WindowState == WindowState.Minimized || !IsVisible) return;
+        if (WindowState == WindowState.Minimized || !IsVisible || _vm.IsFullscreenActive) return;
 
         MediaClockSnapshot snap = _vm.DisplayRouting.SharedClock.Sample();
         _renderTimer.Interval = snap.IsPaused ? TimeSpan.FromMilliseconds(200) : TimeSpan.FromMilliseconds(33);
 
-        RenderPreviewOnce();
+        // 1. Non-blocking consume of latest completed background GPU frame (~0.15 ms RAM copy, zero UI stall!)
+        if (_vm.PreviewRenderer.TryConsumeLatestPreviewBitmap(out WriteableBitmap? readyBmp) && readyBmp is not null)
+        {
+            if (!ReferenceEquals(_previewStageImage.Source, readyBmp))
+            {
+                _previewStageImage.Source = readyBmp;
+            }
+        }
 
-        // U8: 12 fps round-robin single StyleCard update (every 3rd 30fps tick = ~10-12 fps), skipping off-screen cards!
+        // 2. Coalesce and schedule next async preview render on the background GPU worker thread
+        ScheduleAsyncPreviewFrame(snap);
+
+        // 3. Calm round-robin StyleCard update (~4 fps, every 8th tick), paused for 350 ms after any slider/UI drag!
         _frameTickCounter++;
-        if (!snap.IsPaused && (_frameTickCounter % 3 == 0))
+        double msSinceInteraction = _lastInteractiveChangeTick == 0
+            ? 1000.0
+            : (double)(Stopwatch.GetTimestamp() - _lastInteractiveChangeTick) * 1000.0 / Stopwatch.Frequency;
+        if (!snap.IsPaused && (_frameTickCounter % 8 == 0) && msSinceInteraction >= 350.0)
         {
             HashSet<StyleId> visible = GetVisibleRailStyleIds();
             _vm.UpdateNextRoundRobinStyleCardThumbnail(snap.EffectiveLyricTimeSeconds, visible);
         }
 
-        // Update live footer clock/seek & Inspector meters
+        // 4. Update live footer clock/seek & Inspector meters
         SyncPlaybackClockReadout(snap);
+    }
+
+    private void ScheduleAsyncPreviewFrame(MediaClockSnapshot snap)
+    {
+        LyricDocument doc = _vm.GetPreviewDocument();
+        PalettePreset palette = _vm.EvaluateEffectivePalette(snap.RawPositionSeconds);
+        (float env, float trans) = _vm.SampleAudioMetrics(snap.EffectiveLyricTimeSeconds, snap.IsPaused);
+        PerimeterLightOptions lightOpts = _vm.BuildLightOptions();
+
+        // Cap Studio live preview to crisp 960x540 (44% fewer pixels than 720p, super fast & crisp inside ~780 DIP stage)
+        int targetW = Math.Clamp((int)Math.Round(_previewStageImage.ActualWidth > 60 ? _previewStageImage.ActualWidth : 820), 480, 960);
+        int targetH = Math.Clamp((int)Math.Round(targetW * 9.0 / 16.0), 270, 540);
+
+        _vm.PreviewRenderer.ScheduleAsyncPreviewFrame(new PreviewRenderRequest(
+            StyleId: _vm.PreviewedStyle,
+            Document: doc,
+            TimeSeconds: snap.EffectiveLyricTimeSeconds,
+            IsPaused: snap.IsPaused,
+            WidthPx: targetW,
+            HeightPx: targetH,
+            DpiScale: 1f,
+            TextSizeScale: _vm.TextSizeScale,
+            TextGlowIntensity: _vm.TextGlowIntensity,
+            FontFamilyName: _vm.SelectedFontSlot.ResolvedWindowsFamily,
+            Palette: palette,
+            ReducedMotion: _vm.EffectiveReducedMotion,
+            LayerMode: _vm.LayerMode,
+            LightOptions: lightOpts,
+            AudioEnvelope: env,
+            AudioTransient: trans,
+            AlbumArtwork: _vm.CurrentAlbumArtwork));
+
+        _ambientSpill.UpdateColors(palette.EdgePrimary, palette.EdgeSecondary, animate: !_vm.EffectiveReducedMotion);
     }
 
     private HashSet<StyleId> GetVisibleRailStyleIds()
@@ -910,8 +959,8 @@ public sealed class StudioWindow : Window
         (float env, float trans) = _vm.SampleAudioMetrics(snap.EffectiveLyricTimeSeconds, snap.IsPaused);
         PerimeterLightOptions lightOpts = _vm.BuildLightOptions();
 
-        int targetW = Math.Clamp((int)Math.Round((_previewStageImage.ActualWidth > 60 ? _previewStageImage.ActualWidth : 860) * 1.1), 480, 1280);
-        int targetH = Math.Clamp((int)Math.Round(targetW * 9.0 / 16.0), 270, 720);
+        int targetW = Math.Clamp((int)Math.Round(_previewStageImage.ActualWidth > 60 ? _previewStageImage.ActualWidth : 860), 480, 960);
+        int targetH = Math.Clamp((int)Math.Round(targetW * 9.0 / 16.0), 270, 540);
 
         _previewStageImage.Source = _vm.PreviewRenderer.RenderPreviewFrame(
             _vm.PreviewedStyle,
@@ -928,7 +977,9 @@ public sealed class StudioWindow : Window
             layerMode: _vm.LayerMode,
             lightOptions: in lightOpts,
             audioEnvelope: env,
-            audioTransient: trans);
+            audioTransient: trans,
+            textGlowIntensity: _vm.TextGlowIntensity,
+            albumArtwork: _vm.CurrentAlbumArtwork);
 
         _ambientSpill.UpdateColors(palette.EdgePrimary, palette.EdgeSecondary, animate: !_vm.EffectiveReducedMotion);
     }
@@ -978,38 +1029,67 @@ public sealed class StudioWindow : Window
 
     private void OnViewModelPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        SyncAllHeaderAndFooterBindings();
-        SyncStyleCardStates();
+        _lastInteractiveChangeTick = Stopwatch.GetTimestamp();
+        string? prop = e.PropertyName;
 
-        if (e.PropertyName == nameof(StudioViewModel.OpenPopover))
+        if (prop == nameof(StudioViewModel.OpenPopover))
         {
             RefreshPopoverOverlay();
+            return;
         }
-        else if (e.PropertyName == nameof(StudioViewModel.PreviewedStyle))
+
+        if (prop == nameof(StudioViewModel.ActiveInspectorTab))
         {
+            _inspectorTabs.SelectIndex((int)_vm.ActiveInspectorTab, animate: true);
+            RebuildInspectorTabContent(animate: true);
+            return;
+        }
+
+        if (prop == nameof(StudioViewModel.PreviewedStyle))
+        {
+            SyncAllHeaderAndFooterBindings();
+            SyncStyleCardStates();
             if (!_vm.EffectiveReducedMotion && IsLoaded)
             {
-                _previewStageImage.BeginAnimation(OpacityProperty, new DoubleAnimation(0.55, 1.0, TimeSpan.FromMilliseconds(320)));
+                _previewStageImage.BeginAnimation(OpacityProperty, new DoubleAnimation(0.55, 1.0, TimeSpan.FromMilliseconds(220)));
             }
             if (_vm.ActiveInspectorTab == InspectorTab.Style)
             {
                 RebuildInspectorTabContent(animate: false);
             }
-            RenderPreviewOnce();
+            ScheduleAsyncPreviewFrame(_vm.DisplayRouting.SharedClock.Sample());
+            return;
         }
-        else if (e.PropertyName == nameof(StudioViewModel.ActiveInspectorTab))
+
+        // Only refresh style cards / full header chrome when those properties actually change
+        if (prop is nameof(StudioViewModel.AppliedStyle)
+            or nameof(StudioViewModel.IsShowActive)
+            or nameof(StudioViewModel.IsFullscreenActive)
+            or nameof(StudioViewModel.CurrentTrackTitle)
+            or nameof(StudioViewModel.CurrentCoverArt)
+            or nameof(StudioViewModel.StudioStatusBadgeText)
+            or nameof(StudioViewModel.ShouldPromptForScreenSelection)
+            or nameof(StudioViewModel.IsPreviewedPinned)
+            or nameof(StudioViewModel.ShowStudioInTaskbar)
+            or null)
         {
-            _inspectorTabs.SelectIndex((int)_vm.ActiveInspectorTab, animate: true);
-            RebuildInspectorTabContent(animate: true);
+            SyncAllHeaderAndFooterBindings();
+            SyncStyleCardStates();
         }
-        else
+
+        if (_liveHandles.PaletteStrip is not null &&
+            (prop is null
+                || prop.Contains("Palette", StringComparison.Ordinal)
+                || prop.Contains("Color", StringComparison.Ordinal)
+                || prop is nameof(StudioViewModel.MatchAlbumCover)
+                    or nameof(StudioViewModel.OverrideAlbumColor)
+                    or nameof(StudioViewModel.LightPreset)))
         {
-            if (_liveHandles.PaletteStrip is not null)
-            {
-                _liveHandles.PaletteStrip.UpdatePalette(_vm.EvaluateLiveScenePalette(_vm.DisplayRouting.SharedClock.Sample().RawPositionSeconds));
-            }
-            RenderPreviewOnce();
+            _liveHandles.PaletteStrip.UpdatePalette(_vm.EvaluateLiveScenePalette(_vm.DisplayRouting.SharedClock.Sample().RawPositionSeconds));
         }
+
+        // Non-blocking async preview update: ZERO synchronous GPU stalls during slider drags!
+        ScheduleAsyncPreviewFrame(_vm.DisplayRouting.SharedClock.Sample());
     }
 
     private void RefreshPopoverOverlay()

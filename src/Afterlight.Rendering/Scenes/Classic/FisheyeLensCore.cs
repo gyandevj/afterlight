@@ -308,9 +308,9 @@ internal sealed class FisheyeLensCore : IDisposable
 
             Vector2 wordCenter = new(x + groupShiftX, y);
 
-            if (isFocus)
+            if (isFocus && state.TextGlowIntensity > 0.01f)
             {
-                DrawFocusWordGlowAndDropFlare(context, wordCenter, renderedW, renderedH, lensRx, pal, alpha, dropBoost, isBreakdown);
+                DrawFocusWordGlowAndDropFlare(context, wordCenter, renderedW, renderedH, lensRx, pal, alpha * state.TextGlowIntensity, dropBoost, isBreakdown);
             }
 
             // Strictly rim-only CA: 0 px on hero center & |slot|==1; kicks in only at |slot|>=2 or outer rim r > 0.72!
@@ -622,7 +622,10 @@ internal sealed class FisheyeLensCore : IDisposable
         TextMeasurement tm = TextLayoutCache.Measure(titleLayout);
         float clamp = tm.WidthDip > w * 0.70f && tm.WidthDip > 1f ? (w * 0.70f / tm.WidthDip) : 1f;
 
-        DrawFocusWordGlowAndDropFlare(context, center, tm.WidthDip * clamp, tm.HeightDip * clamp, lensRx, pal, alpha * 0.70f, 0f, true);
+        if (state.TextGlowIntensity > 0.01f)
+        {
+            DrawFocusWordGlowAndDropFlare(context, center, tm.WidthDip * clamp, tm.HeightDip * clamp, lensRx, pal, alpha * 0.70f * state.TextGlowIntensity, 0f, true);
+        }
 
         Matrix3x2 prev = context.Transform;
         context.Transform = Matrix3x2.CreateScale(clamp, clamp, center) * prev;
@@ -792,7 +795,7 @@ internal sealed class FisheyeLensCore : IDisposable
         _p0Blur ??= new GaussianBlur(context);
         _p0Blur.SetInput(0, _p0Bmp, true);
         _p0Blur.StandardDeviation = Math.Clamp(h * 0.0048f, 1.5f, 5.4f);
-        _p0Blur.Optimization = GaussianBlurOptimization.Quality;
+        _p0Blur.Optimization = GaussianBlurOptimization.Speed;
         _p0Blur.BorderMode = BorderMode.Soft;
 
         // Soft elliptical radial opacity mask (r = 0.78 -> 1.0, r = 0.92 -> 0.0) so P0 NEVER crosses the Fresnel glass rim!

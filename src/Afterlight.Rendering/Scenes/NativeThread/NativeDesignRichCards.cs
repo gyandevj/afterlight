@@ -886,22 +886,25 @@ public static class NativeDesignRichCards
         Vector2 p1 = center + new Vector2(-size * 0.14f, size * 0.62f);
         Vector2 p2 = center + new Vector2(size * 0.82f, -size * 0.56f);
 
-        using ID2D1StrokeStyle roundCap = context.Factory.CreateStrokeStyle(new StrokeStyleProperties
+        using ID2D1StrokeStyle cleanCap = context.Factory.CreateStrokeStyle(new StrokeStyleProperties
         {
-            StartCap = CapStyle.Round,
-            EndCap = CapStyle.Round,
-            LineJoin = LineJoin.Round
+            StartCap = CapStyle.Flat,
+            EndCap = CapStyle.Flat,
+            LineJoin = LineJoin.Bevel
         });
 
         float leg1 = Math.Clamp(p / 0.42f, 0f, 1f);
         Vector2 mid1 = Vector2.Lerp(p0, p1, leg1);
-        context.DrawLine(p0, mid1, brush, strokeWidth, roundCap);
+        context.DrawLine(p0, mid1, brush, strokeWidth, cleanCap);
+        context.FillEllipse(new Ellipse(p0, strokeWidth * 0.5f, strokeWidth * 0.5f), brush);
+        context.FillEllipse(new Ellipse(mid1, strokeWidth * 0.5f, strokeWidth * 0.5f), brush);
 
         if (p > 0.42f)
         {
             float leg2 = Math.Clamp((p - 0.42f) / 0.58f, 0f, 1f);
             Vector2 mid2 = Vector2.Lerp(p1, p2, leg2);
-            context.DrawLine(p1, mid2, brush, strokeWidth, roundCap);
+            context.DrawLine(p1, mid2, brush, strokeWidth, cleanCap);
+            context.FillEllipse(new Ellipse(mid2, strokeWidth * 0.5f, strokeWidth * 0.5f), brush);
         }
     }
 

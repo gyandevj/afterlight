@@ -63,7 +63,8 @@ public sealed record StudioLiveSettingsSnapshot(
     bool ShowStudioInTaskbar,
     bool ShowAlbumPlayerWindow,
     bool EnableAudioLoopback,
-    bool ReduceFlashing = false);
+    bool ReduceFlashing = false,
+    float TextGlowIntensity = 0f);
 
 public sealed class RelayCommand(Action<object?> execute, Func<object?, bool>? canExecute = null) : ICommand
 {

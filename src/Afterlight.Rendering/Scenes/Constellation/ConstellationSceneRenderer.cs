@@ -159,21 +159,24 @@ public sealed class ConstellationSceneRenderer : ISceneRenderer, IDisposable
             IDWriteTextLayout smallLayout = textCache.GetOrCreateLayout(
                 node.Text, "Inter Tight", node.SmallFontSizeDip, w * 0.4f, h * 0.1f,
                 FontWeight.Medium, wordWrapping: WordWrapping.NoWrap);
-            _brush.Color = new Color4(pal.Ink.R, pal.Ink.G, pal.Ink.B, 0.76f * phraseAlpha);
+            // Crisp dark micro-shadow (no glow!) so past words read effortlessly over liquid-glass album covers
+            _brush.Color = new Color4(0f, 0f, 0f, 0.36f * phraseAlpha);
+            context.DrawTextLayout(node.SmallTopLeftDip + new Vector2(0f, 1.2f), smallLayout, _brush, DrawTextOptions.EnableColorFont);
+            _brush.Color = new Color4(pal.Ink.R, pal.Ink.G, pal.Ink.B, 0.84f * phraseAlpha);
             context.DrawTextLayout(node.SmallTopLeftDip, smallLayout, _brush, DrawTextOptions.EnableColorFont);
         }
 
-        // 4. Active node: multi-stop dusty-rose fairy aura + razor 4-point star + orbiting stardust + bold hero type
+        // 4. Active node: refined 4-point star + delicate aura + orbiting stardust + crisp non-glowing hero type
         ConstellationNodePlan active = activePhrase.Nodes[activeIdx];
-        float breath = 1f + 0.08f * MathF.Sin((float)(t * Math.PI * 2.0 / 2.6));
-        float dropSwell = state.IsDropActive ? (1f + 0.6f * state.DropIntensity) : 1f;
-        float auraRadius = active.ActiveStarRadiusDip * 3.4f * breath * dropSwell;
+        float breath = 1f + 0.06f * MathF.Sin((float)(t * Math.PI * 2.0 / 2.6));
+        float dropSwell = state.IsDropActive ? (1f + 0.45f * state.DropIntensity) : 1f;
+        float auraRadius = active.ActiveStarRadiusDip * (2.2f + state.TextGlowIntensity * 1.4f) * breath * dropSwell;
 
         EnsureFairyAuraBrush(context);
         _fairyAuraBrush!.Center = active.StarDip;
         _fairyAuraBrush.RadiusX = auraRadius;
         _fairyAuraBrush.RadiusY = auraRadius;
-        _fairyAuraBrush.Opacity = phraseAlpha;
+        _fairyAuraBrush.Opacity = phraseAlpha * (0.48f + 0.45f * state.TextGlowIntensity);
         context.FillEllipse(new Ellipse(active.StarDip, auraRadius, auraRadius), _fairyAuraBrush);
 
         // Orbiting fairy stardust around active star
@@ -188,7 +191,7 @@ public sealed class ConstellationSceneRenderer : ISceneRenderer, IDisposable
 
         DrawFourPointStar(context, active.StarDip, active.ActiveStarRadiusDip * breath * dropSwell, new Color4(1f, 1f, 1f, phraseAlpha));
 
-        // Hero word with subtle rose/white bloom + onset BackOut
+        // Crisp editorial hero word (no blurry neon glow; subtle dark lift shadow for legibility over liquid-glass album art)
         double onsetU = Math.Clamp((t - active.StartSeconds) / 0.18, 0.0, 1.0);
         float scale = 0.94f + 0.06f * MotionMath.BackOut((float)onsetU);
         string heroFont = active.IsItalicAccent ? "Instrument Serif" : "Inter Tight";
@@ -202,6 +205,8 @@ public sealed class ConstellationSceneRenderer : ISceneRenderer, IDisposable
 
         Matrix3x2 prev = context.Transform;
         context.Transform = Matrix3x2.CreateScale(scale, scale, heroCenter) * prev;
+        _brush.Color = new Color4(0f, 0f, 0f, 0.42f * phraseAlpha);
+        context.DrawTextLayout(active.HeroTopLeftDip + new Vector2(0f, 2.0f), heroLayout, _brush, DrawTextOptions.EnableColorFont);
         _brush.Color = new Color4(pal.Ink.R, pal.Ink.G, pal.Ink.B, phraseAlpha);
         context.DrawTextLayout(active.HeroTopLeftDip, heroLayout, _brush, DrawTextOptions.EnableColorFont);
         context.Transform = prev;

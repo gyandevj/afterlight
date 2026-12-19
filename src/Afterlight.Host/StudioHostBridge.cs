@@ -38,16 +38,16 @@ public sealed class StudioHostBridge : IDisposable
         _appHost = appHost ?? throw new ArgumentNullException(nameof(appHost));
         _keepAliveInTray = keepAliveInTray;
 
-        // Share the single GpuRenderDevice, SceneRegistry, UserSettingsStore, DisplayRoutingController,
-        // WindowsMediaSessionService, DemoAudioController, and WasapiLoopbackAnalyzer!
+        // Give Studio its own independent preview GPU device & SceneRegistry (released on tray close)
+        // so Studio previews NEVER contend on RenderSyncRoot with the 60 fps live desktop overlay!
         _studioVm = new StudioViewModel(
             settingsStore: _appHost.SettingsStore,
             displayRouting: _appHost.Routing,
             mediaService: _appHost.MediaService,
             demoAudio: _appHost.DemoAudio,
             loopbackAnalyzer: _appHost.LoopbackAnalyzer,
-            sharedGpu: _appHost.StageHost.SharedGpu,
-            sharedRegistry: _appHost.StageHost.Scenes,
+            sharedGpu: null,
+            sharedRegistry: null,
             enableBackgroundDiscovery: enableBackgroundMediaDiscovery,
             deferUiResources: startMinimizedInTray);
 
@@ -277,6 +277,7 @@ public sealed class StudioHostBridge : IDisposable
         _appHost.StageHost.GlobalLayerMode = snap.LayerMode;
         _appHost.StageHost.BatteryMode30Fps = snap.BatteryMode30Fps;
         _appHost.StageHost.ReducedMotion = snap.EffectiveReducedMotion;
+        _appHost.StageHost.TextGlowIntensity = snap.TextGlowIntensity;
 
         _appHost.PowerGuard.KeepScreenAwakeUserEnabled = snap.KeepScreenAwakeWhilePlaying;
         _appHost.PowerGuard.ReducedMotionManualOverride = snap.ReducedMotionOverride;

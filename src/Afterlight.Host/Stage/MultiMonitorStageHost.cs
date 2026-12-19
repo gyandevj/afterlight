@@ -3,6 +3,7 @@ using Afterlight.Core;
 using Afterlight.Display;
 using Afterlight.Media;
 using Afterlight.Rendering;
+using Afterlight.Rendering.Foundations;
 using Afterlight.Rendering.Lighting;
 using Afterlight.Rendering.Platform;
 using Microsoft.Win32;
@@ -190,6 +191,16 @@ public sealed class MultiMonitorStageHost : IDisposable
         set { lock (_gate) _globalLayerMode = value; }
     }
 
+    private float _textGlowIntensity;
+    private byte[]? _cachedThumbRef;
+    private AlbumArtworkFrame? _cachedAlbumArtwork;
+
+    public float TextGlowIntensity
+    {
+        get { lock (_gate) return _textGlowIntensity; }
+        set { lock (_gate) _textGlowIntensity = Math.Clamp(value, 0f, 1f); }
+    }
+
     /// <summary>
     /// Enters <see cref="PresentationSurfaceMode.ImmersiveFullscreen"/> on <paramref name="stableId"/>,
     /// enforcing the primary-display confirmation safeguard so we never unexpectedly cover the main desktop.
@@ -303,6 +314,10 @@ public sealed class MultiMonitorStageHost : IDisposable
 
         _sceneRegistry.TryGet(styleId, out ISceneRenderer? renderer);
         AfterlightUserSettings settingsSnap = _routing.GetSettingsSnapshot();
+        float textGlow = Math.Clamp(_textGlowIntensity > 0.001f ? _textGlowIntensity : settingsSnap.TextGlowIntensity, 0f, 1f);
+
+        // Decode active album cover ONCE per track change for Constellation's liquid-glass backdrop
+        AlbumArtworkFrame? albumArtwork = ResolveActiveAlbumArtwork(effectivePalette);
 
         lock (_renderGate)
         {
@@ -321,7 +336,7 @@ public sealed class MultiMonitorStageHost : IDisposable
                 if (!drawLyricsHere && !drawLightHere)
                 {
                     // Even when live lyrics are still looking up or instrumental with light disabled, clear surface cleanly.
-                    var clearState = BuildSceneState(emptyFallbackDoc, clockSnap, output.Monitor, settingsSnap, effectivePalette, reducedMotion, env, trans);
+                    var clearState = BuildSceneState(emptyFallbackDoc, clockSnap, output.Monitor, settingsSnap, effectivePalette, reducedMotion, env, trans, textGlow, albumArtwork);
                     surface.RenderFrame(null, in clearState, StageLayerMode.LightOnly, new PerimeterLightOptions(Glow: 0f));
                     continue;
                 }
@@ -341,7 +356,9 @@ public sealed class MultiMonitorStageHost : IDisposable
                     effectivePalette,
                     reducedMotion,
                     env,
-                    trans);
+                    trans,
+                    textGlow,
+                    albumArtwork);
 
                 surface.RenderFrame(drawLyricsHere ? renderer : null, in frameState, layerMode, in lightOpts);
             }
@@ -613,6 +630,19 @@ public sealed class MultiMonitorStageHost : IDisposable
         return (0f, 0f);
     }
 
+    private AlbumArtworkFrame? ResolveActiveAlbumArtwork(PalettePreset effectivePalette)
+    {
+        byte[]? thumb = _mediaService.SelectedSession?.ThumbnailBytes;
+        if (!ReferenceEquals(thumb, _cachedThumbRef))
+        {
+            _cachedThumbRef = thumb;
+            _cachedAlbumArtwork = thumb is { Length: > 16 }
+                ? AlbumArtworkDecoder.TryDecodeFromBytes(_gpu.WicFactory, thumb)
+                : null;
+        }
+        return _cachedAlbumArtwork;
+    }
+
     private static SceneFrameState BuildSceneState(
         LyricDocument doc,
         MediaClockSnapshot clock,
@@ -621,7 +651,9 @@ public sealed class MultiMonitorStageHost : IDisposable
         PalettePreset palette,
         bool reducedMotion,
         float env,
-        float trans) =>
+        float trans,
+        float textGlowIntensity,
+        AlbumArtworkFrame? albumArtwork) =>
         new(
             Document: doc,
             TimeSeconds: clock.EffectiveLyricTimeSeconds,
@@ -635,7 +667,10 @@ public sealed class MultiMonitorStageHost : IDisposable
             ReducedMotion: reducedMotion,
             DeterministicSeed: DemoFixture.DefaultDeterministicSeed,
             AudioEnvelope: env,
-            AudioTransient: trans);
+            AudioTransient: trans,
+            ReduceFlashing: settings.ReduceFlashing,
+            TextGlowIntensity: textGlowIntensity,
+            AlbumArtwork: albumArtwork);
 
     private static LyricDocument EmptyInstrumentalDocument(MediaClockSnapshot clock) =>
         new(

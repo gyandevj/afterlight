@@ -58,6 +58,11 @@ public sealed class AfterlightUserSettings
 
     public float TextSizeScale { get; set; } = 1.0f;
 
+    /// <summary>
+    /// Opt-in text glow intensity (0.0 = crisp non-glowing editorial typography by default; 1.0 = full bloom).
+    /// </summary>
+    public float TextGlowIntensity { get; set; } = 0.0f;
+
     public string FontFamilyName { get; set; } = "Segoe UI Variable";
 
     public bool KeepScreenAwakeWhilePlaying { get; set; }
@@ -103,6 +108,7 @@ public sealed class AfterlightUserSettings
         PalettePresetName = string.IsNullOrWhiteSpace(PalettePresetName) ? "MidnightEmber" : PalettePresetName.Trim();
         FontFamilyName = string.IsNullOrWhiteSpace(FontFamilyName) ? "Segoe UI Variable" : FontFamilyName.Trim();
         TextSizeScale = float.IsFinite(TextSizeScale) ? Math.Clamp(TextSizeScale, 0.5f, 2.5f) : 1.0f;
+        TextGlowIntensity = float.IsFinite(TextGlowIntensity) ? Math.Clamp(TextGlowIntensity, 0.0f, 1.0f) : 0.0f;
 
         var normalizedRoutings = new Dictionary<string, SavedDisplayRouting>(StringComparer.OrdinalIgnoreCase);
         if (DisplayRoutings is not null)

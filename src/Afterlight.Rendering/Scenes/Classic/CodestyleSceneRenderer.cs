@@ -399,16 +399,19 @@ internal sealed class CodestyleSceneCore : IDisposable
                         : 0.60f;
                     float tokAlpha = rowAlpha * karaokeContrast;
 
-                    // Subtle keyword luminance glow (Bible S5) & crisp tight halo behind active word (never smears!)
-                    if (tok.Role == CodestyleSyntaxRole.Keyword && (isActiveRow || rowDist <= 1))
+                    // Opt-in keyword/active-word glow (off at default TextGlowIntensity == 0 for crisp editorial text)
+                    if (state.TextGlowIntensity > 0.01f)
                     {
-                        DrawTightWordGlow(context, new Vector2(cursorX + tm.WidthDip * 0.5f, rowTopY + yAdjust + tm.HeightDip * 0.5f),
-                            tm.WidthDip * 0.85f, tm.HeightDip * 0.85f, pal, tokAlpha * 0.55f, 0f);
-                    }
-                    else if (isActiveWordTok && isActiveRow)
-                    {
-                        DrawTightWordGlow(context, new Vector2(cursorX + tm.WidthDip * 0.5f, rowTopY + yAdjust + tm.HeightDip * 0.5f),
-                            tm.WidthDip * 0.72f, tm.HeightDip * 0.68f, pal, alpha * 0.75f, dropBoost);
+                        if (tok.Role == CodestyleSyntaxRole.Keyword && (isActiveRow || rowDist <= 1))
+                        {
+                            DrawTightWordGlow(context, new Vector2(cursorX + tm.WidthDip * 0.5f, rowTopY + yAdjust + tm.HeightDip * 0.5f),
+                                tm.WidthDip * 0.85f, tm.HeightDip * 0.85f, pal, tokAlpha * 0.55f * state.TextGlowIntensity, 0f);
+                        }
+                        else if (isActiveWordTok && isActiveRow)
+                        {
+                            DrawTightWordGlow(context, new Vector2(cursorX + tm.WidthDip * 0.5f, rowTopY + yAdjust + tm.HeightDip * 0.5f),
+                                tm.WidthDip * 0.72f, tm.HeightDip * 0.68f, pal, alpha * 0.75f * state.TextGlowIntensity, dropBoost);
+                        }
                     }
 
                     _brush.Color = new Color4(roleCol.R, roleCol.G, roleCol.B, tokAlpha);
@@ -872,7 +875,7 @@ internal sealed class CodestyleSceneCore : IDisposable
         _p0Blur ??= new GaussianBlur(context);
         _p0Blur.SetInput(0, _p0Bmp, true);
         _p0Blur.StandardDeviation = Math.Clamp(canvasH * 0.0044f, 1.3f, 4.8f); // true silky Gaussian DoF blur!
-        _p0Blur.Optimization = GaussianBlurOptimization.Quality;
+        _p0Blur.Optimization = GaussianBlurOptimization.Speed;
         _p0Blur.BorderMode = BorderMode.Soft;
         context.DrawImage(_p0Blur, new Vector2(bodyRect.Left, bodyRect.Top));
     }

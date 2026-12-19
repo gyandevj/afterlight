@@ -171,50 +171,17 @@ internal static class ProceduralMapRenderer
             context.DrawLine(MapPt(-1.15f, ny + 0.08f), MapPt(1.15f, ny - 0.06f), brush, gridStroke);
         }
 
-        // 5. Glowing ochre-gold arterial avenue + periwinkle route polyline to the pin
+        // 5. Glowing ochre-gold arterial avenue + periwinkle route polyline to the pin (zero-alloc DrawLine Bezier segments for 100% D2D1 determinism)
         Vector2 pinGround = MapPt(0f, 0.02f);
-        using (ID2D1PathGeometry arterial = context.Factory.CreatePathGeometry())
-        {
-            using (ID2D1GeometrySink sink = arterial.Open())
-            {
-                sink.BeginFigure(MapPt(-1.15f, 0.56f), FigureBegin.Hollow);
-                sink.AddBezier(new BezierSegment
-                {
-                    Point1 = MapPt(-0.48f, 0.34f),
-                    Point2 = MapPt(0.12f, -0.18f),
-                    Point3 = MapPt(1.15f, -0.34f)
-                });
-                sink.EndFigure(FigureEnd.Open);
-                sink.Close();
-            }
+        DrawDeterministicBezier(context, brush,
+            MapPt(-1.15f, 0.56f), MapPt(-0.48f, 0.34f), MapPt(0.12f, -0.18f), MapPt(1.15f, -0.34f),
+            RgbaColor.FromHex("#6B5232").ToColor4(0.68f * alpha), MathF.Max(3.0f, 6.2f * scale),
+            RgbaColor.FromHex("#A58454").ToColor4(0.82f * alpha), MathF.Max(1.6f, 2.8f * scale));
 
-            brush.Color = RgbaColor.FromHex("#6B5232").ToColor4(0.68f * alpha);
-            context.DrawGeometry(arterial, brush, MathF.Max(3.0f, 6.2f * scale));
-            brush.Color = RgbaColor.FromHex("#A58454").ToColor4(0.82f * alpha);
-            context.DrawGeometry(arterial, brush, MathF.Max(1.6f, 2.8f * scale));
-        }
-
-        // Luminous active periwinkle navigation route curving straight into the pin!
-        using (ID2D1PathGeometry route = context.Factory.CreatePathGeometry())
-        {
-            using (ID2D1GeometrySink sink = route.Open())
-            {
-                sink.BeginFigure(MapPt(-0.78f, 0.68f), FigureBegin.Hollow);
-                sink.AddBezier(new BezierSegment
-                {
-                    Point1 = MapPt(-0.42f, 0.46f),
-                    Point2 = MapPt(-0.22f, 0.16f),
-                    Point3 = pinGround
-                });
-                sink.EndFigure(FigureEnd.Open);
-                sink.Close();
-            }
-
-            brush.Color = RgbaColor.FromHex("#5B82FF").ToColor4(0.32f * alpha);
-            context.DrawGeometry(route, brush, MathF.Max(4.5f, 10.5f * scale));
-            brush.Color = RgbaColor.FromHex("#8AA4FF").ToColor4(0.95f * alpha);
-            context.DrawGeometry(route, brush, MathF.Max(1.8f, 3.6f * scale));
-        }
+        DrawDeterministicBezier(context, brush,
+            MapPt(-0.78f, 0.68f), MapPt(-0.42f, 0.46f), MapPt(-0.22f, 0.16f), pinGround,
+            RgbaColor.FromHex("#5B82FF").ToColor4(0.32f * alpha), MathF.Max(4.5f, 10.5f * scale),
+            RgbaColor.FromHex("#8AA4FF").ToColor4(0.95f * alpha), MathF.Max(1.8f, 3.6f * scale));
 
         // Origin blue dot on route start
         Vector2 startDot = MapPt(-0.78f, 0.68f);
@@ -342,13 +309,43 @@ internal static class ProceduralMapRenderer
             stops);
         context.FillGeometry(pin, grad);
 
-        using ID2D1SolidColorBrush b = context.CreateSolidColorBrush(RgbaColor.FromHex("#DCE6FF").ToColor4(0.75f * alpha));
-        context.DrawGeometry(pin, b, MathF.Max(1.0f, radius * 0.08f));
-
-        b.Color = RgbaColor.White.ToColor4(0.95f * alpha);
+        using ID2D1SolidColorBrush b = context.CreateSolidColorBrush(RgbaColor.White.ToColor4(0.95f * alpha));
         context.FillEllipse(new Ellipse(headCenter, radius * 0.38f, radius * 0.38f), b);
 
         context.Transform = prev;
+    }
+
+    private static void DrawDeterministicBezier(
+        ID2D1DeviceContext context,
+        ID2D1SolidColorBrush brush,
+        Vector2 p0, Vector2 p1, Vector2 p2, Vector2 p3,
+        Color4 outerColor, float outerWidth,
+        Color4 innerColor, float innerWidth)
+    {
+        const int steps = 16;
+        static Vector2 Eval(Vector2 a, Vector2 b, Vector2 c, Vector2 d, float t)
+        {
+            float u = 1f - t;
+            return (u * u * u) * a + (3f * u * u * t) * b + (3f * u * t * t) * c + (t * t * t) * d;
+        }
+
+        brush.Color = outerColor;
+        Vector2 prev = p0;
+        for (int i = 1; i <= steps; i++)
+        {
+            Vector2 cur = Eval(p0, p1, p2, p3, i / (float)steps);
+            context.DrawLine(prev, cur, brush, outerWidth);
+            prev = cur;
+        }
+
+        brush.Color = innerColor;
+        prev = p0;
+        for (int i = 1; i <= steps; i++)
+        {
+            Vector2 cur = Eval(p0, p1, p2, p3, i / (float)steps);
+            context.DrawLine(prev, cur, brush, innerWidth);
+            prev = cur;
+        }
     }
 
     private static uint HashPlace(string place)

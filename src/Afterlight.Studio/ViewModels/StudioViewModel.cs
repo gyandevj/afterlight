@@ -9,6 +9,7 @@ using Afterlight.Core;
 using Afterlight.Display;
 using Afterlight.Media;
 using Afterlight.Rendering;
+using Afterlight.Rendering.Foundations;
 using Afterlight.Rendering.Lighting;
 using Afterlight.Rendering.Platform;
 using Afterlight.Studio.Controls;
@@ -187,6 +188,10 @@ public sealed partial class StudioViewModel : INotifyPropertyChanged, IDisposabl
     private StyleId _appliedStyle;
     private TypographyPersonalitySlot _selectedFontSlot;
     private float _textSizeScale;
+    private float _textGlowIntensity;
+    private AlbumArtworkFrame? _currentAlbumArtwork;
+    private System.Windows.Threading.DispatcherTimer? _persistDebounceTimer;
+    private bool _settingsDirty;
     private PalettePreset _selectedBasePreset;
     private RgbaColor _customPrimaryText;
     private RgbaColor _customHighlight;
@@ -284,6 +289,7 @@ public sealed partial class StudioViewModel : INotifyPropertyChanged, IDisposabl
         _appliedStyle = saved.SelectedStyle;
         _previewedStyle = saved.SelectedStyle;
         _textSizeScale = Math.Clamp(saved.TextSizeScale, 0.50f, 1.80f);
+        _textGlowIntensity = Math.Clamp(saved.TextGlowIntensity, 0.0f, 1.0f);
         _selectedFontSlot = StudioTypographyCatalog.MatchSlotOrDefault(saved.FontFamilyName);
         _selectedBasePreset = PalettePreset.FromNameOrDefault(saved.PalettePresetName, _appliedStyle);
         _customPrimaryText = _selectedBasePreset.PrimaryText;
@@ -504,7 +510,7 @@ public sealed partial class StudioViewModel : INotifyPropertyChanged, IDisposabl
             if (MathF.Abs(_textSizeScale - clamped) > 0.002f)
             {
                 _textSizeScale = clamped;
-                PersistUserSettings();
+                PersistUserSettings(debounced: true);
                 Notify();
                 Notify(nameof(TextSizePercentLabel));
                 RaiseLiveSettingsChanged();
@@ -513,6 +519,27 @@ public sealed partial class StudioViewModel : INotifyPropertyChanged, IDisposabl
     }
 
     public string TextSizePercentLabel => $"{(int)MathF.Round(_textSizeScale * 100f)}%";
+
+    /// <summary>
+    /// Opt-in text glow intensity (0.0 = crisp non-glowing editorial typography by default; 1.0 = full bloom).
+    /// </summary>
+    public float TextGlowIntensity
+    {
+        get => _textGlowIntensity;
+        set
+        {
+            float clamped = Math.Clamp(MathF.Round(value * 100f) / 100f, 0.0f, 1.0f);
+            if (MathF.Abs(_textGlowIntensity - clamped) > 0.002f)
+            {
+                _textGlowIntensity = clamped;
+                PersistUserSettings(debounced: true);
+                Notify();
+                RaiseLiveSettingsChanged();
+            }
+        }
+    }
+
+    public AlbumArtworkFrame? CurrentAlbumArtwork => _currentAlbumArtwork;
 
     public TypographyPersonalitySlot SelectedFontSlot
     {
@@ -1101,7 +1128,8 @@ public sealed partial class StudioViewModel : INotifyPropertyChanged, IDisposabl
             ShowStudioInTaskbar: _showStudioInTaskbar,
             ShowAlbumPlayerWindow: _showAlbumPlayerWindow,
             EnableAudioLoopback: _enableAudioLoopback,
-            ReduceFlashing: _reduceFlashing);
+            ReduceFlashing: _reduceFlashing,
+            TextGlowIntensity: _textGlowIntensity);
     }
 
     public (float Envelope, float Transient) SampleAudioMetrics(double timeSeconds, bool isPaused)
@@ -1419,11 +1447,42 @@ public sealed partial class StudioViewModel : INotifyPropertyChanged, IDisposabl
         Notify(nameof(LoopbackStatusNote));
     }
 
-    private void PersistUserSettings()
+    private void PersistUserSettings(bool debounced = false)
+    {
+        if (debounced && Application.Current?.Dispatcher is { } disp)
+        {
+            _settingsDirty = true;
+            if (_persistDebounceTimer is null)
+            {
+                _persistDebounceTimer = new System.Windows.Threading.DispatcherTimer(
+                    TimeSpan.FromMilliseconds(220),
+                    System.Windows.Threading.DispatcherPriority.Background,
+                    (_, _) =>
+                    {
+                        _persistDebounceTimer?.Stop();
+                        if (_settingsDirty && !_disposed)
+                        {
+                            _settingsDirty = false;
+                            FlushUserSettingsNow();
+                        }
+                    },
+                    disp);
+            }
+            _persistDebounceTimer.Stop();
+            _persistDebounceTimer.Start();
+            return;
+        }
+
+        _settingsDirty = false;
+        FlushUserSettingsNow();
+    }
+
+    private void FlushUserSettingsNow()
     {
         AfterlightUserSettings s = _settingsStore.Load();
         s.SelectedStyle = _appliedStyle;
         s.TextSizeScale = _textSizeScale;
+        s.TextGlowIntensity = _textGlowIntensity;
         s.FontFamilyName = _selectedFontSlot.ResolvedWindowsFamily;
         s.PalettePresetName = _selectedBasePreset.Name;
         s.KeepScreenAwakeWhilePlaying = _keepScreenAwake;
@@ -1531,11 +1590,14 @@ public sealed partial class StudioViewModel : INotifyPropertyChanged, IDisposabl
 
         _lastArtworkBytes = thumb;
         double now = _displayRouting.SharedClock.Sample().RawPositionSeconds;
+        PalettePreset effectivePal = EvaluateEffectivePalette(now);
         _currentCoverArt = ProceduralAlbumArtworkRenderer.DecodeOrCreateDemoCover(
             thumb,
-            EvaluateEffectivePalette(now),
+            effectivePal,
             now,
             EffectiveReducedMotion);
+        _currentAlbumArtwork = AlbumArtworkDecoder.TryDecodeFromBytes(_previewRenderer.Gpu.WicFactory, thumb)
+            ?? AlbumArtworkDecoder.GetOrCreateSynthetic(effectivePal, DemoFixture.DefaultDeterministicSeed);
         Notify(nameof(CurrentCoverArt));
 
         if (_matchAlbumCover && thumb is { Length: > 32 } && !_overrideAlbumColor)
@@ -1602,6 +1664,12 @@ public sealed partial class StudioViewModel : INotifyPropertyChanged, IDisposabl
             return;
         }
         _disposed = true;
+        _persistDebounceTimer?.Stop();
+        if (_settingsDirty)
+        {
+            _settingsDirty = false;
+            try { FlushUserSettingsNow(); } catch { }
+        }
 
         _displayRouting.RoutingChanged -= OnDisplayRoutingChanged;
         _mediaService.StateChanged -= OnMediaServiceStateChanged;

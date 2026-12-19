@@ -32,20 +32,37 @@ internal sealed class PerimeterLightShader : IDisposable
         public Vector4 Color2;
     }
 
+    private const int MaxPooledTargets = 4;
+
+    private sealed class TargetSlot : IDisposable
+    {
+        public int W;
+        public int H;
+        public float Dpi;
+        public long LastUsedStamp;
+        public ID3D11Texture2D? Tex;
+        public ID3D11RenderTargetView? Rtv;
+        public ID2D1Bitmap1? D2DBitmap;
+
+        public void Dispose()
+        {
+            D2DBitmap?.Dispose();
+            Rtv?.Dispose();
+            Tex?.Dispose();
+        }
+    }
+
     private ID3D11VertexShader? _vs;
     private ID3D11PixelShader? _ps;
     private ID3D11Buffer? _cb;
-    private ID3D11Texture2D? _tex;
-    private ID3D11RenderTargetView? _rtv;
-    private ID2D1Bitmap1? _d2dBitmap;
-    private int _texW;
-    private int _texH;
-    private float _texDpi;
+    private readonly List<TargetSlot> _targetPool = new(MaxPooledTargets);
+    private long _stampCounter;
     private bool _initAttempted;
     private bool _available;
     private bool _disposed;
 
     public bool IsAvailable => _available;
+    public int TargetAllocationsForDiagnostics { get; private set; }
 
     public bool TryRenderToBitmap(
         GpuRenderDevice gpu,
@@ -90,8 +107,8 @@ internal sealed class PerimeterLightShader : IDisposable
             return false;
         }
 
-        EnsureRenderTarget(gpu, widthPx, heightPx, dpiScale);
-        if (_rtv is null || _d2dBitmap is null)
+        TargetSlot slot = EnsureRenderTarget(gpu, widthPx, heightPx, dpiScale);
+        if (slot.Rtv is null || slot.D2DBitmap is null)
         {
             return false;
         }
@@ -122,8 +139,8 @@ internal sealed class PerimeterLightShader : IDisposable
         ID3D11DeviceContext d3d = gpu.D3DContext;
         d3d.UpdateSubresource(in cbData, _cb);
 
-        d3d.OMSetRenderTargets(_rtv);
-        d3d.ClearRenderTargetView(_rtv, new Color4(0f, 0f, 0f, 0f));
+        d3d.OMSetRenderTargets(slot.Rtv);
+        d3d.ClearRenderTargetView(slot.Rtv, new Color4(0f, 0f, 0f, 0f));
         d3d.RSSetViewport(new Viewport(0, 0, widthPx, heightPx, 0f, 1f));
         d3d.IASetPrimitiveTopology(PrimitiveTopology.TriangleList);
         d3d.IASetInputLayout(null);
@@ -133,21 +150,37 @@ internal sealed class PerimeterLightShader : IDisposable
         d3d.Draw(3, 0);
         d3d.OMSetRenderTargets((ID3D11RenderTargetView)null!);
 
-        bitmap = _d2dBitmap;
+        bitmap = slot.D2DBitmap;
         return true;
     }
 
-    private void EnsureRenderTarget(GpuRenderDevice gpu, int w, int h, float dpiScale)
+    private TargetSlot EnsureRenderTarget(GpuRenderDevice gpu, int w, int h, float dpiScale)
     {
         float safeDpi = dpiScale > 0.1f ? dpiScale : 1f;
-        if (_tex is not null && _texW == w && _texH == h && MathF.Abs(_texDpi - safeDpi) < 0.01f)
+        long stamp = ++_stampCounter;
+        for (int i = 0; i < _targetPool.Count; i++)
         {
-            return;
+            TargetSlot existing = _targetPool[i];
+            if (existing.W == w && existing.H == h && MathF.Abs(existing.Dpi - safeDpi) < 0.01f)
+            {
+                existing.LastUsedStamp = stamp;
+                return existing;
+            }
         }
 
-        _d2dBitmap?.Dispose();
-        _rtv?.Dispose();
-        _tex?.Dispose();
+        if (_targetPool.Count >= MaxPooledTargets)
+        {
+            int oldestIdx = 0;
+            for (int i = 1; i < _targetPool.Count; i++)
+            {
+                if (_targetPool[i].LastUsedStamp < _targetPool[oldestIdx].LastUsedStamp)
+                {
+                    oldestIdx = i;
+                }
+            }
+            _targetPool[oldestIdx].Dispose();
+            _targetPool.RemoveAt(oldestIdx);
+        }
 
         var desc = new Texture2DDescription
         {
@@ -161,21 +194,22 @@ internal sealed class PerimeterLightShader : IDisposable
             BindFlags = BindFlags.RenderTarget | BindFlags.ShaderResource
         };
 
-        _tex = gpu.D3DDevice.CreateTexture2D(desc);
-        _rtv = gpu.D3DDevice.CreateRenderTargetView(_tex);
+        var slot = new TargetSlot { W = w, H = h, Dpi = safeDpi, LastUsedStamp = stamp };
+        slot.Tex = gpu.D3DDevice.CreateTexture2D(desc);
+        slot.Rtv = gpu.D3DDevice.CreateRenderTargetView(slot.Tex);
 
-        using IDXGISurface surface = _tex.QueryInterface<IDXGISurface>();
+        using IDXGISurface surface = slot.Tex.QueryInterface<IDXGISurface>();
         float dpi = 96f * safeDpi;
         var bmpProps = new BitmapProperties1(
             new Vortice.DCommon.PixelFormat(Format.B8G8R8A8_UNorm, Vortice.DCommon.AlphaMode.Premultiplied),
             dpi,
             dpi,
             BitmapOptions.None);
-        _d2dBitmap = gpu.D2DContext.CreateBitmapFromDxgiSurface(surface, bmpProps);
+        slot.D2DBitmap = gpu.D2DContext.CreateBitmapFromDxgiSurface(surface, bmpProps);
 
-        _texW = w;
-        _texH = h;
-        _texDpi = safeDpi;
+        TargetAllocationsForDiagnostics++;
+        _targetPool.Add(slot);
+        return slot;
     }
 
     private bool TryInitializeShaders(GpuRenderDevice gpu)
@@ -284,9 +318,11 @@ internal sealed class PerimeterLightShader : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        _d2dBitmap?.Dispose();
-        _rtv?.Dispose();
-        _tex?.Dispose();
+        for (int i = 0; i < _targetPool.Count; i++)
+        {
+            _targetPool[i].Dispose();
+        }
+        _targetPool.Clear();
         _cb?.Dispose();
         _ps?.Dispose();
         _vs?.Dispose();

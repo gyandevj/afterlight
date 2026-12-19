@@ -312,6 +312,12 @@ internal static class StudioInspectorFactory
             hint: "Double-click slider to reset to 100%."));
 
         body.Children.Add(new SliderPlus(
+            "Text glow", 0.00, 1.00, vm.TextGlowIntensity, 0.00,
+            v => v <= 0.01 ? "Off · Crisp" : $"{(int)Math.Round(v * 100)}%",
+            v => vm.TextGlowIntensity = (float)v,
+            hint: "Off (0%) by default for razor-sharp non-glowing lyrics."));
+
+        body.Children.Add(new SliderPlus(
             "Hero scale", 0.80, 1.20, vm.HeroScale, 1.00,
             v => $"{v:0.00}×",
             v => vm.HeroScale = (float)v,
